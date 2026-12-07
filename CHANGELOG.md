@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Evaluate and export alternate tested recovery options. Rehearse a dependency failure or elapsed time in the local viewer.
+- Report all matched changes affecting a selected recovery path. Detect new policies attached to existing recovery resources, while allowing known description-only KMS edits.
+- Improve report trust labels, keyboard and copy behavior, and evidence pairing for separate databases that share a Terraform address.
+
 ## 0.5.0
 
 - Added an option to require a recent AWS observation and generated fingerprints for all review outcomes.

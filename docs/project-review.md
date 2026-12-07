@@ -24,3 +24,16 @@ The [project logo](../demo/brand/logo.png) and [favicon](../demo/brand/icon-64.p
 Prompt:
 
 > Use case: logo-brand. Generate one original project icon for RestoreGate, a software tool that checks database recovery before a risky cloud change. A dark midnight blue rounded square containing a sharply defined geometric gateway: two offset open square brackets connected by a single upward mint path and one small mint checkpoint. Readable at 16 px. Use flat solid midnight, icy white and mint. Optical balance, simple silhouettes, ample outer padding. Canvas transparent outside the rounded square. No text, initials, gradients, glows, shadows, shield, lock, mockup, or watermark.
+## v0.6.0 review
+
+| Reproduced gap | Fix |
+| --- | --- |
+| New Terraform policy attachments could change access to a recovery key or vault without triggering the gate. | Inspect new policy bindings and both destinations of a reassociation. Preserve uncertainty when Terraform hides an attachment identity. |
+| Valid Terraform instance keys containing email or path characters could wrongly block a plan. | Allow valid quoted keys and consistently redact complex identifiers in reports. |
+| Changing two dependencies reported only the first. | Include all matched dependency changes on the selected path and capture the blockers of each alternative. |
+| Some metadata-only KMS edits blocked a review despite leaving the key untouched. | Allow a positively identified description-only change. Continue flagging mixed, unknown, tag, and access changes. |
+| The viewer could pair the wrong recovery record when a current and deposed object shared a Terraform address. | Pair the displayed Terraform address with immutable database ID. |
+| Imported trust context and clipboard failures were easy to miss. | Surface recorded decision status and provenance before details, and reveal the complete fingerprint if copying fails. |
+| The viewer showed one selected path without a way to see if a fallback survived. | Add bounded recovery rehearsal, including evidence expiry and shared dependency failure. Keep the actual gate decision visible and unchanged. |
+
+See [product direction](product-direction.md) for the adoption benchmark, live AWS validation, and the rationale for keeping the gate deterministic.

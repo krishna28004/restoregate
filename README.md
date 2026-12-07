@@ -16,9 +16,9 @@ With Node.js 22 or newer, run the following from the repository folder.
 npm run demo
 ```
 
-Open [localhost:4175](http://127.0.0.1:4175) and select **Recovery key removed**. The sample restore passed, but the plan touches the key that recovery needs. To inspect a real check, choose **Open report** and select an exported RestoreGate JSON report up to 2 MB. The viewer keeps the selected report in memory and displays its recorded result.
+Open [localhost:4175](http://127.0.0.1:4175) and select **One tested fallback survives**. The plan blocks the first tested path, while a fallback remains eligible. Use **Recovery rehearsal** to simulate losing the fallback key or waiting until its evidence expires. To inspect a real check, choose **Open report** and select an exported RestoreGate JSON report up to 2 MB. The viewer keeps the selected report in memory and displays its recorded result. Rehearsal only models additional failure and time effects on the options recorded by the gate. It keeps the original plan verdict and never promotes a recorded blocked path.
 
-![RestoreGate showing a blocked recovery key change](docs/restoregate-preview.png)
+![RestoreGate rehearsing a surviving fallback after a planned key change](docs/restoregate-preview.png)
 
 ## Review a plan
 
@@ -50,7 +50,7 @@ node src/cli.mjs check --plan review.plan.json \
 Run on a trusted job that controls the saved plan, action version, verifier key, and evidence paths. Restrict who can edit that job and keep AWS credentials and private keys away from pull request code. Start in advisory mode and make the check required after validating coverage on your own repo. [GitHub Actions security](https://docs.github.com/en/actions/reference/security/secure-use)
 
 ```yaml
-- uses: krishna28004/restoregate@v0.5.0
+- uses: krishna28004/restoregate@v0.6.0
   with:
     plan: ${{ runner.temp }}/review.plan.json
     evidence: ${{ runner.temp }}/recovery.signed.json
@@ -71,4 +71,4 @@ The read-only collector selects matching copy and restore jobs or accepts a pinn
 - Review JSON is derived from a trusted runner’s saved plan. The gate evaluates the evidence signature and policy. The local viewer displays an existing result. Use the CLI for a fresh decision.
 - The AWS collector has simulated API test coverage. Live AWS pilot verification remains open. CI includes a real PostgreSQL dump and restore drill with synthetic data.
 
-[Architecture and roadmap](docs/master-plan.md) · [Project review](docs/project-review.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Architecture and roadmap](docs/master-plan.md) · [Product direction and validation goals](docs/product-direction.md) · [Project review](docs/project-review.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
