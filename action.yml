@@ -20,6 +20,18 @@ inputs:
     description: Maximum age of the successful restore drill, in hours
     required: false
     default: '168'
+  require-aws-observation:
+    description: Reject evidence without a recent AWS observation
+    default: 'false'
+  report-file:
+    description: Optional path for a new local JSON report
+    default: ''
+  expected-plan-digest:
+    description: Optional SHA-256 fingerprint of the expected plan JSON
+    default: ''
+branding:
+  icon: shield
+  color: blue
 runs:
   using: composite
   steps:
@@ -30,9 +42,19 @@ runs:
         TRUST_KEY: ${{ inputs.trust-key }}
         BACKUP_HOURS: ${{ inputs.max-backup-hours }}
         RESTORE_HOURS: ${{ inputs.max-restore-hours }}
+        REQUIRE_OBSERVATION: ${{ inputs.require-aws-observation }}
+        REPORT_FILE: ${{ inputs.report-file }}
+        EXPECTED_DIGEST: ${{ inputs.expected-plan-digest }}
       run: |
         args=(check --plan "$PLAN" --max-backup-hours "$BACKUP_HOURS" --max-restore-hours "$RESTORE_HOURS")
         if [[ -n "$EVIDENCE" || -n "$TRUST_KEY" ]]; then
           args+=(--evidence "$EVIDENCE" --trust-key "$TRUST_KEY")
         fi
+        case "$REQUIRE_OBSERVATION" in
+          true) args+=(--require-aws-observation);;
+          false) ;;
+          *) echo 'require-aws-observation must be true or false' >&2; exit 1;;
+        esac
+        if [[ -n "$REPORT_FILE" ]]; then args+=(--report-file "$REPORT_FILE"); fi
+        if [[ -n "$EXPECTED_DIGEST" ]]; then args+=(--expect-plan-digest "$EXPECTED_DIGEST"); fi
         node "$GITHUB_ACTION_PATH/src/cli.mjs" "${args[@]}"

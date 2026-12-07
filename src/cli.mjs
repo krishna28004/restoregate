@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { constants, open, appendFile } from 'node:fs/promises';
+import { constants, open, appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { reviewPlan } from './gate.mjs';
 
-const help = 'restoregate check --plan FILE [--evidence FILE --trust-key FILE] [--format text|json] [--max-backup-hours N] [--max-restore-hours N] [--require-aws-observation] [--expect-plan-digest SHA256]\n';
+const help = 'restoregate check --plan FILE [--evidence FILE --trust-key FILE] [--format text|json] [--report-file FILE] [--max-backup-hours N] [--max-restore-hours N] [--require-aws-observation] [--expect-plan-digest SHA256]\n';
 const summary = report => [
   '## RestoreGate · ' + report.decision.toUpperCase(),
   '',
@@ -51,7 +51,7 @@ async function run(args) {
     args: args.slice(1),
     options: {
       plan: { type: 'string' }, evidence: { type: 'string' }, 'trust-key': { type: 'string' },
-      format: { type: 'string', default: 'text' }, 'max-backup-hours': { type: 'string', default: '24' },
+      'report-file': { type: 'string' }, format: { type: 'string', default: 'text' }, 'max-backup-hours': { type: 'string', default: '24' },
       'max-restore-hours': { type: 'string', default: '168' },
       'require-aws-observation': { type: 'boolean', default: false },
       'expect-plan-digest': { type: 'string' }, help: { type: 'boolean' },
@@ -74,7 +74,9 @@ async function run(args) {
     maxRestoreAgeHours: Number(values['max-restore-hours']), requireAwsObservation: values['require-aws-observation'],
     expectedPlanDigest: values['expect-plan-digest'],
   });
-  process.stdout.write(values.format === 'json' ? JSON.stringify(report, null, 2) + '\n' : summary(report));
+  const json = JSON.stringify(report, null, 2) + '\n';
+  if (values['report-file']) await writeFile(values['report-file'], json, { flag: 'wx', mode: 0o600 });
+  process.stdout.write(values.format === 'json' ? json : summary(report));
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary(report), 'utf8');
   return report.decision === 'block' ? 2 : 0;
 }
