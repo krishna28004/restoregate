@@ -8,7 +8,7 @@ RestoreGate reviews a Terraform plan that removes or replaces an AWS RDS Postgre
 npm run demo
 ```
 
-Open [localhost:4175](http://127.0.0.1:4175). The five built-in scenarios use synthetic evidence. In **Recovery key removed**, a previously healthy restore is blocked because the same plan changes the KMS key.
+Open [localhost:4175](http://127.0.0.1:4175). The built-in scenarios use synthetic evidence. Try **AWS evidence expired** to see why a past restore does not replace a fresh AWS observation. In **Recovery key removed**, a previously healthy restore is blocked because the same plan changes the KMS key.
 
 ## Review a plan
 
@@ -36,6 +36,10 @@ node src/cli.mjs check --plan review.plan.json \
 Pass a previously recorded plan SHA-256 through `--expect-plan-digest` to detect changed inputs. A trusted verifier can package its claims with `node scripts/sign-evidence.mjs payload.json verifier-private.pem recovery.signed.json`. Keep that key on the verifier.
 
 The repo includes a composite GitHub Action. Pin it to a reviewed commit, set up Node 22+, and pass file paths from a trusted workflow. The workflow should run even when a plan has no relevant changes. Restrict who can modify the workflow, public key, and policy. Keep cloud credentials and the private signing key away from pull request code. [GitHub security guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+
+## AWS pilot
+
+The read-only collector verifies the live database, cross-account copy, restore test, and destination recovery settings before signing. It uses two AWS CLI profiles and an existing restore testing plan. [AWS pilot setup](docs/aws-pilot.md)
 
 ## What a decision covers
 

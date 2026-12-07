@@ -72,6 +72,7 @@ function parseEntry(entry) {
     !isTimestamp(entry.backupCreatedAt) ||
     !isTimestamp(entry.restoreCompletedAt) ||
     !isTimestamp(entry.backupExpiresAt) ||
+    (entry.observedAt !== undefined && !isTimestamp(entry.observedAt)) ||
     !restoreStatuses.has(entry.restoreStatus) ||
     !validationStatuses.has(entry.validationStatus) ||
     !copyStatuses.has(entry.copyStatus) ||
@@ -88,6 +89,7 @@ function parseEntry(entry) {
     backupCreatedAt: entry.backupCreatedAt,
     restoreCompletedAt: entry.restoreCompletedAt,
     backupExpiresAt: entry.backupExpiresAt,
+    ...(entry.observedAt !== undefined ? { observedAt: entry.observedAt } : {}),
     restoreStatus: entry.restoreStatus,
     validationStatus: entry.validationStatus,
     copyStatus: entry.copyStatus,

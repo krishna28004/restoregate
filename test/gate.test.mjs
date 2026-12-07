@@ -14,8 +14,9 @@ const serialize = plan => Buffer.from(JSON.stringify(plan));
 const codes = report => report.findings.map(finding => finding.code);
 
 test('all public demo scenarios have consistent decisions, fixtures are labeled', () => {
-  const outcomes = ['pass', 'block', 'block', 'block', 'block'];
-  const expected = ['RECOVERY_VERIFIED', 'VALIDATION_NOT_SUCCESSFUL', 'IDENTITY_MISMATCH', 'RECOVERY_DEPENDENCY_CHANGED', 'PLAN_CHANGED'];
+  const outcomes = ['pass', 'block', 'block', 'block', 'block', 'block'];
+  const expected = ['RECOVERY_VERIFIED', 'VALIDATION_NOT_SUCCESSFUL', 'IDENTITY_MISMATCH',
+    'RECOVERY_DEPENDENCY_CHANGED', 'PLAN_CHANGED', 'AWS_OBSERVATION_STALE'];
   for (const [index, scenario] of scenarios.entries()) {
     const report = getScenarioReport(scenario.id);
     assert.equal(report.mode, 'demo');

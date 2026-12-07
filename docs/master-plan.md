@@ -36,7 +36,7 @@ Keep the first version advisory until a team has evaluated its false blocks and 
 
 `src/evidence.mjs` defines the versioned payload and exports `signEvidence(payload, privateKeyPem)` for a trusted verifier. The envelope contains `payload` and `signature` as unpadded base64url. Ed25519 signs the decoded payload bytes. Consumers verify against a pinned SPKI PEM public key before parsing the payload. Private keys stay with the verifier.
 
-For each database, the payload includes the database ARN and immutable resource ID, exact recovery point ARN, backup time, restore completion time, expiry, restore state, validation state, named boolean checks, independence attestation, recovery vault ARN, and KMS key ARN. A future AWS collector must join the exact restore job to the live recovery point, check current retention, confirm source-to-copy lineage, and verify access as the recovery role. [Describe restore job](https://docs.aws.amazon.com/cli/latest/reference/backup/describe-restore-job.html) · [Describe recovery point](https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_DescribeRecoveryPoint.html) · [AWS copy job](https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_CopyJob.html)
+For each database, the payload includes the database ARN and immutable resource ID, exact recovery point ARN, backup time, restore completion time, expiry, restore state, validation state, named boolean checks, independence attestation, recovery vault ARN, and KMS key ARN. The read-only collector links the restore job to the live recovery point, checks retention, confirms source-to-copy lineage, and checks the destination snapshot and key using the recovery account profile. A live deployment must also verify that recovery operators can actually restore and decrypt the copy. [Describe restore job](https://docs.aws.amazon.com/cli/latest/reference/backup/describe-restore-job.html) · [Describe recovery point](https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_DescribeRecoveryPoint.html) · [AWS copy job](https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_CopyJob.html)
 
 ## Restore drill
 
@@ -46,9 +46,9 @@ With PostgreSQL tools on PATH and a disposable PostgreSQL server listening local
 
 | Stage | Deliverable | Evidence to continue |
 | --- | --- | --- |
-| Prototype | Local analyzer and five-scenario review | A changed key blocks a restore that otherwise passes. An old DB ID blocks even when the name matches. |
+| Prototype | Local analyzer and scenario review | A changed key blocks a restore that otherwise passes. An old DB ID blocks even when the name matches. |
 | First release | CLI, action, docs, restore drill, CI and static demo | Tests pass and a reviewer can explain a decision using the PR output. |
-| Pilot | Read-only AWS evidence collector in a separate trusted workflow | Three pilot teams, two keep it enabled, and the first useful output takes under ten minutes after prerequisites. |
+| Pilot | Read-only AWS collector in a separate trusted workflow, followed by live-account verification | Three pilot teams, two keep it enabled, and the first useful output takes under ten minutes after prerequisites. |
 | Enforced beta | Current AWS evidence, protected required check and revocable approvals | Validate capability boundaries, concurrency, stale plans, state drift and ambiguous provider outcomes in disposable infrastructure. |
 | Expansion | More adapters and optional shared dashboard | Demand and repeat use justify each adapter. Keep the CLI useful without a hosted account. |
 

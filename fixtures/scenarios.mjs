@@ -13,6 +13,7 @@ export const scenarios = [
   { id: 'identity-swapped', label: 'Same name, different database', description: 'A replacement reused orders-prod. Previous evidence covers the old database.' },
   { id: 'recovery-key-removed', label: 'Recovery key removed', description: 'The same plan schedules removal of the key used by the recovery copy.' },
   { id: 'changed-plan', label: 'Plan changed', description: 'A prior review fingerprint cannot be reused after plan bytes change.' },
+  { id: 'stale-aws-observation', label: 'AWS evidence expired', description: 'The restore passed, but AWS has not been checked recently enough.' },
 ];
 
 export function loadScenario(id) {
@@ -53,6 +54,7 @@ export function loadScenario(id) {
     backupExpiresAt: '2027-01-06T05:00:00Z', restoreStatus: 'COMPLETED',
     validationStatus: id === 'no-validation' ? 'NOT_VALIDATED' : 'SUCCESSFUL',
     copyStatus: 'INDEPENDENT', vaultArn, keyArn,
+    ...(id === 'stale-aws-observation' ? { observedAt: '2026-12-07T10:45:00Z' } : {}),
     checks: id === 'no-validation' ? [] : [
       { name: 'PostgreSQL accepted connections', passed: true },
       { name: 'Sample orders were available', passed: true },

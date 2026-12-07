@@ -83,6 +83,7 @@ function renderEvidence(entries) {
       ['Recovery point', item.recoveryPointArn, true],
       ['Backup created', asTime(item.backupCreatedAt)],
       ['Restore completed', asTime(item.restoreCompletedAt)],
+      ...(item.observedAt ? [['AWS state checked', asTime(item.observedAt)]] : []),
       ['Recovery point expires', asTime(item.backupExpiresAt)],
       ['Recovery vault', item.vaultArn, true],
       ['Encryption key', item.keyArn, true],

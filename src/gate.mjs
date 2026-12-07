@@ -26,6 +26,7 @@ const messages = {
   RECOVERY_POINT_EXPIRED: 'The tested recovery point has expired.',
   BACKUP_STALE: 'The tested recovery point exceeds the allowed backup age.',
   RESTORE_STALE: 'The restore drill exceeds the allowed verification age.',
+  AWS_OBSERVATION_STALE: 'The AWS recovery observation is more than one hour old. Collect fresh evidence.',
   RESTORE_NOT_COMPLETED: 'The recovery point has no completed restore drill.',
   VALIDATION_NOT_SUCCESSFUL: 'The restored database has no successful application validation.',
   COPY_NOT_INDEPENDENT: 'Independent recovery storage has not been attested.',
@@ -69,6 +70,14 @@ function checkEntry(entry, dependencies, policy, now) {
   const codes = [];
   if (backup > drill || backup >= expiry || drill >= expiry || backup > now || drill > now) {
     codes.push('RECOVERY_CLOCK_INVALID');
+  }
+  if (entry.observedAt !== undefined) {
+    const observation = Date.parse(entry.observedAt);
+    if (observation < drill || observation > now || observation >= expiry) {
+      codes.push('RECOVERY_CLOCK_INVALID');
+    } else if (now - observation > HOUR) {
+      codes.push('AWS_OBSERVATION_STALE');
+    }
   }
   if (expiry <= now) codes.push('RECOVERY_POINT_EXPIRED');
   if (now - backup > HOUR * policy.maxBackupAgeHours) codes.push('BACKUP_STALE');
@@ -158,7 +167,8 @@ export function reviewPlan({
       Date.parse(b.entry.restoreCompletedAt) - Date.parse(a.entry.restoreCompletedAt));
     const { entry, codes } = ranked[0];
     const { resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks } = entry;
-    report.evidence.push({ address: target.address, resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks });
+    report.evidence.push({ address: target.address, resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt,
+      backupExpiresAt, vaultArn, keyArn, checks, ...(entry.observedAt ? { observedAt: entry.observedAt } : {}) });
     if (codes.length) blocked = true;
     for (const code of codes.length ? codes : ['RECOVERY_VERIFIED']) report.findings.push(finding(code, target.address));
   }
