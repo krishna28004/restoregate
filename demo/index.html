@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Production change review | RestoreGate</title>
+  <link rel="icon" href="./brand/icon-64.png" type="image/png" sizes="64x64">
+  <link rel="apple-touch-icon" href="./brand/logo.png">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.mjs"></script>
 </head>
@@ -11,7 +13,7 @@
   <a class="skip-link" href="#review">Skip to review</a>
   <header class="site-header">
     <div class="shell site-header-inner">
-      <div class="product"><span class="product-mark" aria-hidden="true">RG</span><span>RestoreGate</span></div>
+      <div class="product"><img class="product-mark" src="./brand/logo.png" width="38" height="38" alt=""><span>RestoreGate</span></div>
       <span class="environment"><span aria-hidden="true"></span><b id="source-label">Sample scenario</b></span>
     </div>
   </header>
@@ -31,11 +33,13 @@
           <button id="open-report" class="utility-button import-button" type="button" aria-describedby="import-status">Open report</button>
           <p id="import-status" class="import-status" role="status" hidden></p>
         </section>
-        <h2 id="scenarios-title">Sample scenarios</h2>
-        <p>Try a passing review, then change one condition.</p>
-        <div id="scenario-list" class="scenario-list" role="group" aria-labelledby="scenarios-title"></div>
-        <p id="scenario-error" class="error" hidden></p>
-        <button id="retry-scenarios" class="utility-button" type="button" hidden>Retry loading scenarios</button>
+        <details id="scenario-picker" class="scenario-picker" open>
+          <summary><h2 id="scenarios-title">Sample scenarios</h2></summary>
+          <p>Try a passing review, then change one condition.</p>
+          <div id="scenario-list" class="scenario-list" role="group" aria-labelledby="scenarios-title"></div>
+          <p id="scenario-error" class="error" hidden></p>
+          <button id="retry-scenarios" class="utility-button" type="button" hidden>Retry loading scenarios</button>
+        </details>
       </aside>
 
       <section id="review" class="review" tabindex="-1" aria-label="Change review" aria-busy="false">
@@ -53,6 +57,7 @@
                 <p id="scenario-title" class="scenario-title"></p>
                 <h2 id="decision-title"></h2>
                 <p id="decision-detail" class="decision-detail"></p>
+                <p id="decision-context" class="decision-context" hidden></p>
               </div>
             </div>
             <div id="plan" class="plan">

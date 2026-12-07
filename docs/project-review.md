@@ -16,3 +16,11 @@ The largest remaining validation gap is the first real cross-account AWS pilot. 
 ## Design references
 
 [Pinterest's dashboard tile guide](https://guide.pinterest.com/design/dashboard-with-tiles/) suggested giving each tile a single question. Its [system status guide](https://guide.pinterest.com/design/examples-of-visibility-of-system-status/) reinforced using concrete status labels and a visible sequence. RestoreGate applies those ideas to database, snapshot, vault, and key. The interface uses original styling and a purpose-built project icon.
+
+### Project icon
+
+The [project logo](../demo/brand/logo.png) and [favicon](../demo/brand/icon-64.png) were rendered from an original mark made with the built-in image generation tool. The PNG sizes preserve the transparent background.
+
+Prompt:
+
+> Use case: logo-brand. Generate one original project icon for RestoreGate, a software tool that checks database recovery before a risky cloud change. A dark midnight blue rounded square containing a sharply defined geometric gateway: two offset open square brackets connected by a single upward mint path and one small mint checkpoint. Readable at 16 px. Use flat solid midnight, icy white and mint. Optical balance, simple silhouettes, ample outer padding. Canvas transparent outside the rounded square. No text, initials, gradients, glows, shadows, shield, lock, mockup, or watermark.

@@ -7,6 +7,7 @@ await mkdir(output, { recursive: true });
 for (const name of ['index.html', 'styles.css', 'app.mjs', 'report.mjs']) {
   await cp(new URL('../demo/' + name, import.meta.url), new URL(name, output));
 }
+await cp(new URL('../demo/brand/', import.meta.url), new URL('brand/', output), { recursive: true });
 await mkdir(new URL('data/', output), { recursive: true });
 await writeFile(new URL('data/scenarios.json', output), JSON.stringify(scenarios, null, 2));
 for (const scenario of scenarios) {

@@ -10,6 +10,8 @@ const assets = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/report.mjs', ['report.mjs', 'text/javascript; charset=utf-8']],
+  ['/brand/logo.png', ['brand/logo.png', 'image/png']],
+  ['/brand/icon-64.png', ['brand/icon-64.png', 'image/png']],
 ]);
 const ports = process.env.PORT ?? '4175';
 const port = Number(ports);

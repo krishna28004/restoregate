@@ -13,6 +13,8 @@ const announcement = $('announcement');
 const copyPlan = $('copy-plan');
 const reportFile = $('report-file');
 const importStatus = $('import-status');
+const narrowLayout = window.matchMedia('(max-width: 49rem)');
+if (narrowLayout.matches) $('scenario-picker').open = false;
 
 const decisions = {
   pass: { title: 'Recovery check passed', icon: '✓' },
@@ -196,7 +198,10 @@ function renderReport(context, data) {
   $('source-label').textContent = context.imported ? 'Local report' : 'Sample scenario';
   $('scenario-title').textContent = context.label;
   $('decision-title').textContent = heading;
-  $('decision-detail').textContent = context.description || '';
+  const firstBlock = data.decision === 'block' ? findings.find(item => item.code !== 'RECOVERY_VERIFIED') : undefined;
+  $('decision-detail').textContent = firstBlock?.message || context.description || '';
+  $('decision-context').hidden = !firstBlock || !context.description || firstBlock.message === context.description;
+  $('decision-context').textContent = context.description || '';
 
   fingerprint = typeof data.planDigest === 'string' ? data.planDigest : '';
   $('plan').hidden = !fingerprint;
@@ -235,7 +240,10 @@ function renderScenarios() {
     button.dataset.scenario = scenario.id;
     button.append(element('strong', scenario.label));
     if (scenario.description) button.append(element('small', scenario.description));
-    button.addEventListener('click', () => selectScenario(scenario));
+    button.addEventListener('click', async () => {
+      await selectScenario(scenario);
+      if (narrowLayout.matches && activeScenario === scenario && !report.hidden) review.focus();
+    });
     scenarioList.append(button);
   }
 }

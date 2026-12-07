@@ -1,3 +1,5 @@
+<img src="demo/brand/logo.png" width="76" height="76" alt="RestoreGate logo" align="right">
+
 # RestoreGate
 
 [![CI](https://github.com/krishna28004/restoregate/actions/workflows/ci.yml/badge.svg)](https://github.com/krishna28004/restoregate/actions/workflows/ci.yml)
@@ -15,6 +17,8 @@ npm run demo
 ```
 
 Open [localhost:4175](http://127.0.0.1:4175) and select **Recovery key removed**. The sample restore passed, but the plan touches the key that recovery needs. To inspect a real check, choose **Open report** and select an exported RestoreGate JSON report up to 2 MB. The viewer keeps the selected report in memory and displays its recorded result.
+
+![RestoreGate showing a blocked recovery key change](docs/restoregate-preview.png)
 
 ## Review a plan
 
