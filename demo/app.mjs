@@ -373,6 +373,8 @@ function renderReport(context, data) {
 }
 
 async function getJSON(path, signal) {
+  const bundled = globalThis.RESTOREGATE_DEMO_DATA;
+  if (bundled && Object.hasOwn(bundled, path)) return bundled[path];
   const response = await fetch(path, { signal, headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return response.json();
