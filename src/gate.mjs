@@ -26,6 +26,7 @@ const messages = {
   RECOVERY_POINT_EXPIRED: 'The tested recovery point has expired.',
   BACKUP_STALE: 'The tested recovery point exceeds the allowed backup age.',
   RESTORE_STALE: 'The restore drill exceeds the allowed verification age.',
+  AWS_OBSERVATION_REQUIRED: 'This review requires a recent AWS recovery observation.',
   AWS_OBSERVATION_STALE: 'The AWS recovery observation is more than one hour old. Collect fresh evidence.',
   RESTORE_NOT_COMPLETED: 'The recovery point has no completed restore drill.',
   VALIDATION_NOT_SUCCESSFUL: 'The restored database has no successful application validation.',
@@ -69,10 +70,11 @@ function checkEntry(entry, dependencies, policy, now) {
   if (backup > drill || backup >= expiry || drill >= expiry || backup > now || drill > now) {
     codes.push('RECOVERY_CLOCK_INVALID');
   }
+  if (policy.requireAwsObservation && entry.observedAt === undefined) codes.push('AWS_OBSERVATION_REQUIRED');
   if (entry.observedAt !== undefined) {
     const observation = Date.parse(entry.observedAt);
     if (observation < drill || observation > now || observation >= expiry) {
-      codes.push('RECOVERY_CLOCK_INVALID');
+      if (!codes.includes('RECOVERY_CLOCK_INVALID')) codes.push('RECOVERY_CLOCK_INVALID');
     } else if (now - observation > HOUR) {
       codes.push('AWS_OBSERVATION_STALE');
     }
@@ -99,21 +101,26 @@ function checkEntry(entry, dependencies, policy, now) {
 
 export function reviewPlan({
   planBytes, evidence, publicKey, demo = false, now = new Date(),
-  maxBackupAgeHours = 24, maxRestoreAgeHours = 168, expectedPlanDigest,
+  maxBackupAgeHours = 24, maxRestoreAgeHours = 168, requireAwsObservation = false, expectedPlanDigest,
 }) {
   if (!(now instanceof Date) || !Number.isFinite(now.getTime()) ||
-      ![maxBackupAgeHours, maxRestoreAgeHours].every(age => Number.isFinite(age) && age > 0)) {
+      ![maxBackupAgeHours, maxRestoreAgeHours].every(age => Number.isFinite(age) && age > 0) ||
+      typeof requireAwsObservation !== 'boolean') {
     throw new Error('Invalid review clock or freshness policy.');
   }
   if (expectedPlanDigest !== undefined && !/^[a-f0-9]{64}$/u.test(expectedPlanDigest)) {
     throw new Error('Invalid expected plan fingerprint.');
   }
-  const policy = { maxBackupAgeHours, maxRestoreAgeHours };
+  const policy = { maxBackupAgeHours, maxRestoreAgeHours, requireAwsObservation };
   const report = {
     schemaVersion: 1, mode: demo ? 'demo' : 'signed', decision: 'block',
     planDigest: sha256(planBytes), evaluatedAt: now.toISOString(),
     policy, findings: [], targets: [], evidence: [],
   };
+  function finish() {
+    report.reviewDigest = sha256(JSON.stringify({ report, expectedPlanDigest }));
+    return report;
+  }
   const planChanged = expectedPlanDigest !== undefined && report.planDigest !== expectedPlanDigest;
   if (planChanged) report.findings.push(finding('PLAN_CHANGED'));
   let document;
@@ -123,7 +130,7 @@ export function reviewPlan({
     ));
   } catch {
     report.findings.push(finding('INVALID_PLAN'));
-    return report;
+    return finish();
   }
   const plan = inspectPlan(document);
   report.targets = plan.targets;
@@ -133,18 +140,18 @@ export function reviewPlan({
       report.decision = 'out_of_scope';
       report.findings.push(finding('NO_DATABASE_RETIREMENT'));
     }
-    return report;
+    return finish();
   }
   if (!evidence || (!demo && !publicKey)) {
     report.findings.push(finding('EVIDENCE_REQUIRED'));
-    return report;
+    return finish();
   }
   let payload;
   try {
     payload = demo ? parseEvidencePayload(evidence) : verifyEvidence(evidence, publicKey);
   } catch (error) {
     report.findings.push(finding(error.code ?? 'EVIDENCE_SCHEMA'));
-    return report;
+    return finish();
   }
   report.evidenceDigest = demo ? sha256(JSON.stringify(evidence)) : sha256(
     JSON.stringify({ payload: evidence.payload, signature: evidence.signature }),
@@ -173,9 +180,5 @@ export function reviewPlan({
     }
   }
   if (!blocked) report.decision = 'pass';
-  report.reviewDigest = sha256(JSON.stringify({
-    planDigest: report.planDigest, evidenceDigest: report.evidenceDigest, policy, mode: report.mode,
-    evaluatedAt: report.evaluatedAt, decision: report.decision, findings: report.findings, expectedPlanDigest,
-  }));
-  return report;
+  return finish();
 }

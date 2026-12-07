@@ -3,7 +3,7 @@ import { constants, open, appendFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { reviewPlan } from './gate.mjs';
 
-const help = 'restoregate check --plan FILE [--evidence FILE --trust-key FILE] [--format text|json] [--max-backup-hours N] [--max-restore-hours N] [--expect-plan-digest SHA256]\n';
+const help = 'restoregate check --plan FILE [--evidence FILE --trust-key FILE] [--format text|json] [--max-backup-hours N] [--max-restore-hours N] [--require-aws-observation] [--expect-plan-digest SHA256]\n';
 const summary = report => [
   '## RestoreGate · ' + report.decision.toUpperCase(),
   '',
@@ -32,6 +32,15 @@ async function readBounded(path, limit) {
   }
 }
 
+function readEvidence(bytes) {
+  if (!bytes) return undefined;
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return {}; // The gate can still emit an EVIDENCE_FORMAT decision for a destructive plan.
+  }
+}
+
 async function run(args) {
   if (args.length === 0 || ['--help', '-h'].includes(args[0])) {
     process.stdout.write(help);
@@ -44,6 +53,7 @@ async function run(args) {
       plan: { type: 'string' }, evidence: { type: 'string' }, 'trust-key': { type: 'string' },
       format: { type: 'string', default: 'text' }, 'max-backup-hours': { type: 'string', default: '24' },
       'max-restore-hours': { type: 'string', default: '168' },
+      'require-aws-observation': { type: 'boolean', default: false },
       'expect-plan-digest': { type: 'string' }, help: { type: 'boolean' },
     },
   });
@@ -59,9 +69,10 @@ async function run(args) {
     values['trust-key'] ? readBounded(values['trust-key'], 16 * 1024) : null,
   ]);
   const report = reviewPlan({
-    planBytes, evidence: evidenceBytes ? JSON.parse(evidenceBytes.toString('utf8')) : undefined,
+    planBytes, evidence: readEvidence(evidenceBytes),
     publicKey: keyBytes?.toString('utf8'), maxBackupAgeHours: Number(values['max-backup-hours']),
-    maxRestoreAgeHours: Number(values['max-restore-hours']), expectedPlanDigest: values['expect-plan-digest'],
+    maxRestoreAgeHours: Number(values['max-restore-hours']), requireAwsObservation: values['require-aws-observation'],
+    expectedPlanDigest: values['expect-plan-digest'],
   });
   process.stdout.write(values.format === 'json' ? JSON.stringify(report, null, 2) + '\n' : summary(report));
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary(report), 'utf8');

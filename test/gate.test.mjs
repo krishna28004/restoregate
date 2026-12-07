@@ -122,3 +122,28 @@ test('review fingerprints distinguish an earlier pass from a later block', () =>
   assert.equal(later.decision, 'block');
   assert.notEqual(earlier.reviewDigest, later.reviewDigest);
 });
+
+test('a live observation policy blocks otherwise valid signed evidence with no current AWS observation', () => {
+  const { plan, payload } = loadScenario('healthy');
+  const options = { planBytes: serialize(plan), publicKey, now: demoClock, requireAwsObservation: true };
+  const unobserved = reviewPlan({ ...options, evidence: signEvidence(payload, privateKey) });
+  assert.equal(unobserved.decision, 'block');
+  assert.ok(codes(unobserved).includes('AWS_OBSERVATION_REQUIRED'));
+  payload.entries[0].observedAt = '2026-12-07T11:55:00Z';
+  const observed = reviewPlan({ ...options, evidence: signEvidence(payload, privateKey) });
+  assert.equal(observed.decision, 'pass');
+  assert.equal(observed.policy.requireAwsObservation, true);
+});
+
+test('early decisions have fingerprints that cover outcome, policy, and reported details', () => {
+  const { plan } = loadScenario('healthy');
+  const options = { planBytes: serialize(plan), now: demoClock };
+  const blocked = reviewPlan(options);
+  const explicit = reviewPlan({ ...options, requireAwsObservation: true });
+  const invalid = reviewPlan({ ...options, planBytes: Buffer.from('invalid') });
+  const other = reviewPlan({ ...options, planBytes: serialize({ format_version: '1.2', complete: true, applyable: false }) });
+  for (const report of [blocked, explicit, invalid, other]) assert.match(report.reviewDigest, /^[0-9a-f]{64}$/u);
+  assert.equal(blocked.reviewDigest, reviewPlan(options).reviewDigest);
+  assert.notEqual(blocked.reviewDigest, explicit.reviewDigest);
+  assert.equal(other.decision, 'out_of_scope');
+});
