@@ -14,6 +14,7 @@ export const scenarios = [
   { id: 'recovery-key-removed', label: 'Recovery key removed', description: 'The same plan schedules removal of the key used by the recovery copy.' },
   { id: 'changed-plan', label: 'Plan changed', description: 'A prior review fingerprint cannot be reused after plan bytes change.' },
   { id: 'stale-aws-observation', label: 'AWS evidence expired', description: 'The restore passed, but AWS has not been checked recently enough.' },
+  { id: 'fallback-recovery', label: 'One tested fallback survives', description: 'The plan changes the primary key. Rehearse losing the alternate key or waiting until the evidence expires.' },
 ];
 
 export function loadScenario(id) {
@@ -33,7 +34,7 @@ export function loadScenario(id) {
       },
     }],
   };
-  if (id === 'recovery-key-removed') {
+  if (id === 'recovery-key-removed' || id === 'fallback-recovery') {
     plan.resource_changes.push({
       address: 'aws_kms_key.recovery', mode: 'managed', type: 'aws_kms_key',
       provider_name: 'registry.terraform.io/hashicorp/aws',
@@ -60,5 +61,16 @@ export function loadScenario(id) {
       { name: 'Sample orders were available', passed: true },
     ],
   };
-  return { plan, payload: { version: 1, entries: [entry] } };
+  const entries = [entry];
+  if (id === 'fallback-recovery') {
+    entries.push({
+      ...entry,
+      recoveryPointArn: 'arn:aws:rds:' + region + ':' + recovery + ':snapshot:restoregate-fallback',
+      vaultArn: 'arn:aws:backup:' + region + ':' + recovery + ':backup-vault:alternate',
+      keyArn: 'arn:aws:kms:' + region + ':' + recovery + ':key/5f378baf-9fa7-4d2e-b76e-784d3ecfc60f',
+      backupCreatedAt: '2026-12-07T10:00:00Z', restoreCompletedAt: '2026-12-07T11:20:00Z',
+      observedAt: '2026-12-07T11:30:00Z',
+    });
+  }
+  return { plan, payload: { version: 1, entries } };
 }

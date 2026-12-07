@@ -14,9 +14,9 @@ const serialize = plan => Buffer.from(JSON.stringify(plan));
 const codes = report => report.findings.map(finding => finding.code);
 
 test('all public demo scenarios have consistent decisions, fixtures are labeled', () => {
-  const outcomes = ['pass', 'block', 'block', 'block', 'block', 'block'];
+  const outcomes = ['pass', 'block', 'block', 'block', 'block', 'block', 'pass'];
   const expected = ['RECOVERY_VERIFIED', 'VALIDATION_NOT_SUCCESSFUL', 'IDENTITY_MISMATCH',
-    'RECOVERY_DEPENDENCY_CHANGED', 'PLAN_CHANGED', 'AWS_OBSERVATION_STALE'];
+    'RECOVERY_DEPENDENCY_CHANGED', 'PLAN_CHANGED', 'AWS_OBSERVATION_STALE', 'RECOVERY_VERIFIED'];
   for (const [index, scenario] of scenarios.entries()) {
     const report = getScenarioReport(scenario.id);
     assert.equal(report.mode, 'demo');
@@ -146,4 +146,52 @@ test('early decisions have fingerprints that cover outcome, policy, and reported
   assert.equal(blocked.reviewDigest, reviewPlan(options).reviewDigest);
   assert.notEqual(blocked.reviewDigest, explicit.reviewDigest);
   assert.equal(other.decision, 'out_of_scope');
+});
+
+function dependencyChange(type, before, action = 'update', after = before) {
+  return {
+    address: type + '.audit', mode: 'managed', type,
+    provider_name: 'registry.terraform.io/hashicorp/aws',
+    change: { actions: [action], before, after },
+  };
+}
+
+test('changing more than one recovery dependency reports each matched change', () => {
+  const { plan, payload } = loadScenario('recovery-key-removed');
+  plan.resource_changes.push(dependencyChange('aws_backup_vault', { arn: payload.entries[0].vaultArn }));
+  const report = reviewPlan({ planBytes: serialize(plan), evidence: payload, demo: true, now: demoClock });
+  assert.equal(report.decision, 'block');
+  const affected = report.findings.filter(item => item.code === 'RECOVERY_DEPENDENCY_CHANGED');
+  assert.deepEqual(affected.map(item => item.dependency.kind).sort(), ['key', 'vault']);
+  assert.ok(affected.every(item => item.targetResourceId === payload.entries[0].resourceId));
+});
+
+test('standalone recovery key or vault policy creation cannot bypass the dependency gate', () => {
+  for (const [type, attribute, field] of [
+    ['aws_kms_key_policy', 'key_id', 'keyArn'],
+    ['aws_backup_vault_policy', 'backup_vault_name', 'vaultArn'],
+  ]) {
+    const { plan, payload } = loadScenario('healthy');
+    const value = payload.entries[0][field];
+    const after = attribute === 'backup_vault_name'
+      ? { backup_vault_arn: value, [attribute]: value.split(':').at(-1), policy: '{}' }
+      : { [attribute]: value, policy: '{}' };
+    plan.resource_changes.push(dependencyChange(type, null, 'create', after));
+    const report = reviewPlan({ planBytes: serialize(plan), evidence: payload, demo: true, now: demoClock });
+    assert.equal(report.decision, 'block', type);
+    assert.ok(report.findings.some(item => item.code.startsWith('RECOVERY_DEPENDENCY_') &&
+      item.dependency.address === type + '.audit'));
+  }
+});
+
+test('records the tested fallback and its earlier freshness deadline', () => {
+  const report = getScenarioReport('fallback-recovery');
+  assert.equal(report.decision, 'pass');
+  assert.equal(report.recoveryOptionsComplete, true);
+  const [fallback, primary] = report.recoveryOptions;
+  assert.equal(fallback.decision, 'pass');
+  assert.match(fallback.recoveryPointArn, /restoregate-fallback$/u);
+  assert.equal(fallback.expiresAt, '2026-12-07T12:30:00.001Z');
+  assert.equal(primary.decision, 'block');
+  assert.deepEqual(primary.blockers, ['RECOVERY_DEPENDENCY_CHANGED']);
 });

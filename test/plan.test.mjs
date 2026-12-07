@@ -96,11 +96,11 @@ test('rejects unknown action combinations and malformed managed changes without 
   assert.ok(!JSON.stringify(result).includes('future-action'));
 });
 
-test('returns only safe before-state markers for changes to vaults and keys', () => {
+test('returns safe dependency markers without exposing policy text', () => {
   const result = inspectPlan(plan([
     change('aws_backup_vault', ['delete'], { arn: VAULT_ARN, name: 'protected-db' }),
     change('aws_backup_vault_lock_configuration', ['update'], { backup_vault_name: 'protected-db' }),
-    change('aws_backup_vault_policy', ['delete', 'create'], { backup_vault_arn: VAULT_ARN,
+    change('aws_backup_vault_policy', ['delete'], { backup_vault_arn: VAULT_ARN,
       backup_vault_name: 'protected-db', policy: 'secret-never-in-output' }),
     change('aws_kms_key', ['update'], { arn: KEY_ARN, key_id: KEY_ID }),
     change('aws_kms_key_policy', ['delete'], { key_id: KEY_ARN, policy: 'secret-never-in-output' }),
@@ -175,4 +175,117 @@ test('does not expose allowlisted identifiers explicitly marked sensitive in Ter
   assert.deepEqual(result.dependencyChanges, [{ address: dependency.address, type: dependency.type }]);
   assert.ok(!JSON.stringify(result).includes('protected-db'));
   assert.ok(!JSON.stringify(result).includes('orders-prod'));
+});
+
+function withAfter(resource, after, afterUnknown = {}) {
+  return { ...resource, change: { ...resource.change, after, after_unknown: afterUnknown } };
+}
+
+test('observes policy attachments on create and their new destinations on replacement or update', () => {
+  const keyPolicy = withAfter(change('aws_kms_key_policy', ['create'], null), { key_id: KEY_ARN, policy: 'private-policy-text' });
+  const vaultPolicy = withAfter(change('aws_backup_vault_policy', ['create'], null), { backup_vault_name: 'protected-db' });
+  const vaultLock = withAfter(change('aws_backup_vault_lock_configuration', ['create'], null), { backup_vault_name: 'protected-db' });
+  const prev = 'other-vault';
+  const reassociated = withAfter(change('aws_backup_vault_policy', ['update'], { backup_vault_name: prev }), {
+    backup_vault_name: 'protected-db',
+  });
+  const replaced = withAfter(change('aws_kms_key_policy', ['delete', 'create'], {
+    key_id: 'dbc45d34-1234-1234-1234-123456789012',
+  }), { key_id: KEY_ARN });
+  const result = inspectPlan(plan([keyPolicy, vaultPolicy, vaultLock, reassociated, replaced]));
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(result.dependencyChanges, [
+    { address: keyPolicy.address, type: keyPolicy.type, arn: KEY_ARN, keyId: KEY_ID },
+    { address: vaultPolicy.address, type: vaultPolicy.type, name: 'protected-db' },
+    { address: vaultLock.address, type: vaultLock.type, name: 'protected-db' },
+    { address: reassociated.address, type: reassociated.type, name: prev },
+    { address: reassociated.address, type: reassociated.type, name: 'protected-db' },
+    { address: replaced.address, type: replaced.type, keyId: 'dbc45d34-1234-1234-1234-123456789012' },
+    { address: replaced.address, type: replaced.type, arn: KEY_ARN, keyId: KEY_ID },
+  ]);
+  assert.ok(!JSON.stringify(result).includes('private-policy-text'));
+});
+
+test('retains uncertainty when a new policy attachment target is unknown or sensitive', () => {
+  const unknown = withAfter(change('aws_kms_key_policy', ['create'], null), { key_id: KEY_ARN }, { key_id: true });
+  const sensitive = withAfter(change('aws_backup_vault_policy', ['create'], null), { backup_vault_name: 'protected-db' });
+  sensitive.change.after_sensitive = { backup_vault_name: true };
+  assert.deepEqual(inspectPlan(plan([unknown, sensitive])).dependencyChanges, [
+    { address: unknown.address, type: unknown.type },
+    { address: sensitive.address, type: sensitive.type },
+  ]);
+});
+
+test('observes both resolved physical identities during a dependency replacement', () => {
+  const older = 'arn:aws:rds:us-east-2:777777777777:snapshot:other-copy';
+  const replacement = withAfter(change('aws_db_snapshot', ['create', 'delete'], { db_snapshot_arn: older }), {
+    db_snapshot_arn: SNAPSHOT_ARN,
+  });
+  assert.deepEqual(inspectPlan(plan([replacement])).dependencyChanges, [
+    { address: replacement.address, type: replacement.type, arn: older },
+    { address: replacement.address, type: replacement.type, arn: SNAPSHOT_ARN },
+  ]);
+});
+
+test('ignores only an explicitly description-only KMS update', () => {
+  const before = { arn: KEY_ARN, key_id: KEY_ID, description: 'previous', is_enabled: true, tags: { boundary: 'recovery' } };
+  const description = { ...before, description: 'next' };
+  const onlyDescription = withAfter(change('aws_kms_key', ['update'], before), description);
+  assert.deepEqual(inspectPlan(plan([onlyDescription])).dependencyChanges, []);
+  for (const [after, unknown] of [
+    [{ ...description, is_enabled: false }, {}],
+    [{ ...description, tags: { boundary: 'other' } }, {}],
+    [description, { policy: true }],
+    [description, undefined],
+  ]) {
+    const resource = withAfter(change('aws_kms_key', ['update'], before), after, unknown);
+    if (unknown === undefined) delete resource.change.after_unknown;
+    assert.equal(inspectPlan(plan([resource])).dependencyChanges[0].arn, KEY_ARN);
+  }
+});
+
+test('keeps separate current and deposed database identities sharing a Terraform address', () => {
+  const current = database(['delete']);
+  const old = database(['delete'], { resource_id: 'db-PREVIOUS' }, { deposed: 'deadbeef' });
+  const { targets } = inspectPlan(plan([current, old]));
+  assert.deepEqual(targets.map(({ address }) => address), [current.address, current.address]);
+  assert.deepEqual(targets.map(({ resourceId }) => resourceId), ['db-ABCD1', 'db-PREVIOUS']);
+});
+
+test('accepts valid email and path-style for_each keys without exposing them in reports', () => {
+  const user = change('aws_iam_user', ['no-op'], {}, { address: 'aws_iam_user.members["oncall@example.com"]' });
+  const first = database(['delete'], {}, { address: 'module.recovery["team/a"].aws_db_instance.orders["oncall@example.com"]' });
+  const next = { ...first, address: first.address.replace('team/a', 'team/b') };
+  const firstAddress = inspectPlan(plan([user, first])).targets[0].address;
+  const report = inspectPlan(plan([user, first, next]));
+  assert.deepEqual(report.issues, []);
+  assert.match(firstAddress, /^module\.recovery\["redacted#[a-f0-9]{64}"\]\.aws_db_instance\.orders\["redacted#[a-f0-9]{64}"\]$/u);
+  assert.equal(report.targets[0].address, firstAddress);
+  assert.notEqual(report.targets[1].address, firstAddress);
+  assert.doesNotMatch(JSON.stringify(report), /oncall|example\.com|team\/[ab]/u);
+});
+
+test('redacts HCL key escapes and markup without allowing injected address structure or raw controls', () => {
+  const display = 'module.storage["<script>alert(7)</script>\\n"].aws_db_instance.orders[0]';
+  const valid = database(['delete'], {}, { address: display });
+  const bogusEscape = database(['delete'], {}, { address: display.replace('\\n', '\\q') });
+  const rawControl = database(['delete'], {}, { address: display.replace('\\n', '\n') });
+  const malformed = database(['delete'], {}, {
+    address: 'module.storage["bad"].aws_db_instance.orders[0].unexpected',
+  });
+  const unsigned = inspectPlan(plan([valid, bogusEscape, rawControl, malformed]));
+  assert.equal(unsigned.targets.length, 1);
+  assert.match(unsigned.targets[0].address, /^module\.storage\["redacted#[a-f0-9]{64}"\]\.aws_db_instance\.orders\[0\]$/u);
+  assert.deepEqual(unsigned.issues, Array.from({ length: 3 }, () => ({ code: 'MALFORMED_RESOURCE_CHANGE' })));
+  assert.doesNotMatch(JSON.stringify(unsigned), /script|alert|unexpected/u);
+});
+
+test('keeps long redacted module paths within the display limit while retaining stable identity', () => {
+  const make = key => database(['delete'], {}, {
+    address: ('module.inner["' + key + '"].').repeat(9) + 'aws_db_instance.orders',
+  });
+  const { targets } = inspectPlan(plan([make('large/team'), make('other/team')]));
+  assert.equal(targets.length, 2);
+  assert.match(targets[0].address, /^aws_db_instance\.redacted_address\["path#[a-f0-9]{64}"\]$/u);
+  assert.notEqual(targets[0].address, targets[1].address);
 });

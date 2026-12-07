@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getScenarioReport } from '../demo/scenarios.mjs';
 import { scenarios } from '../fixtures/scenarios.mjs';
-import { maxReportBytes, normalizeReviewReport, readReviewFile } from '../demo/report.mjs';
+import { maxReportBytes, normalizeReviewReport, projectRecoveryOptions, readReviewFile } from '../demo/report.mjs';
 
 const fileOf = value => new Blob([JSON.stringify(value)]);
 
@@ -62,4 +62,37 @@ test('normalization keeps only viewer fields from an imported file', () => {
   assert.ok(!JSON.stringify(report).includes('not report data'));
   assert.ok(!JSON.stringify(report).includes('not a report field'));
   assert.ok(!JSON.stringify(report).includes('not a check field'));
+});
+
+test('rehearsal shows a remaining alternate until its own key fails or proof expires', async () => {
+  const report = await readReviewFile(fileOf(getScenarioReport('fallback-recovery')));
+  const [fallback, primary] = report.recoveryOptions;
+  assert.equal(projectRecoveryOptions(report).status, 'paths_remain');
+  assert.equal(projectRecoveryOptions(report, { failedDependency: primary.keyArn }).status, 'paths_remain');
+  const simulated = projectRecoveryOptions(report, { failedDependency: fallback.keyArn });
+  assert.equal(simulated.status, 'no_path');
+  assert.deepEqual(simulated.targets[0].options[0].projectedBlockers, ['SIMULATED_DEPENDENCY_FAILURE']);
+  assert.equal(projectRecoveryOptions(report, { afterMinutes: 30 }).status, 'paths_remain');
+  assert.equal(projectRecoveryOptions(report, { afterMinutes: 31 }).status, 'no_path');
+  assert.equal(report.decision, 'pass');
+});
+
+test('rehearsal accounts for shared dependencies and same-address distinct database IDs', () => {
+  const report = normalizeReviewReport(getScenarioReport('fallback-recovery'));
+  const [first, second] = report.recoveryOptions;
+  second.vaultArn = first.vaultArn;
+  second.blockers = [];
+  second.decision = 'pass';
+  assert.equal(projectRecoveryOptions(report, { failedDependency: first.vaultArn }).status, 'no_path');
+  report.targets.push({ ...report.targets[0], resourceId: 'db-OTHER' });
+  const perTarget = projectRecoveryOptions(report);
+  assert.equal(perTarget.status, 'no_path');
+  assert.deepEqual(perTarget.targets[1].options, []);
+});
+
+test('incomplete reports and legacy reports cannot be used to rehearse', () => {
+  const report = normalizeReviewReport(getScenarioReport('fallback-recovery'));
+  assert.equal(projectRecoveryOptions({ ...report, recoveryOptionsComplete: false }).status, 'unavailable');
+  assert.equal(projectRecoveryOptions({ ...report, recoveryOptions: undefined }).status, 'unavailable');
+  assert.throws(() => projectRecoveryOptions(report, { afterMinutes: -1 }), /whole number/u);
 });

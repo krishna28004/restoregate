@@ -1,4 +1,5 @@
 export const maxReportBytes = 2 * 1024 * 1024;
+export const maxRehearsalMinutes = 7 * 24 * 60;
 
 const shapeError = () => new Error('Choose a RestoreGate JSON report exported with --format json.');
 
@@ -65,6 +66,18 @@ function evidence(value) {
   };
 }
 
+function recoveryOption(value) {
+  const item = object(value);
+  const decision = choice(item.decision, ['pass', 'block']);
+  const blockers = list(item.blockers, 64, code => text(code, 80));
+  if ((decision === 'pass') !== (blockers.length === 0)) throw shapeError();
+  return {
+    address: text(item.address), resourceId: text(item.resourceId), decision, blockers,
+    recoveryPointArn: text(item.recoveryPointArn), vaultArn: text(item.vaultArn), keyArn: text(item.keyArn),
+    expiresAt: timestamp(item.expiresAt),
+  };
+}
+
 export function normalizeReviewReport(value) {
   const report = object(value);
   if (report.schemaVersion !== 1 || Object.hasOwn(report, 'resource_changes') || Object.hasOwn(report, 'format_version')) {
@@ -91,9 +104,14 @@ export function normalizeReviewReport(value) {
         code: text(item.code, 80), message: text(item.message, 600),
         ...(item.address !== undefined ? { address: text(item.address) } : {}),
         ...(item.dependency !== undefined ? { dependency: dependency(item.dependency) } : {}),
+        ...(item.targetResourceId !== undefined ? { targetResourceId: text(item.targetResourceId) } : {}),
       };
     }),
     evidence: list(report.evidence, 200, evidence),
+    ...(report.recoveryOptions !== undefined ? { recoveryOptions: list(report.recoveryOptions, 512, recoveryOption) } : {}),
+    ...(report.recoveryOptionsComplete !== undefined ? {
+      recoveryOptionsComplete: choice(report.recoveryOptionsComplete, [true, false]),
+    } : {}),
   };
 }
 
@@ -107,4 +125,30 @@ export async function readReviewFile(file) {
     throw new Error('This file is not valid UTF-8 JSON.');
   }
   return normalizeReviewReport(content);
+}
+
+/** Model only additional failures in the options the gate actually evaluated. */
+export function projectRecoveryOptions(report, { afterMinutes = 0, failedDependency } = {}) {
+  if (!Number.isInteger(afterMinutes) || afterMinutes < 0 || afterMinutes > maxRehearsalMinutes) {
+    throw new Error('Choose a whole number of minutes from zero through seven days.');
+  }
+  if (report.recoveryOptionsComplete !== true || !report.recoveryOptions || !report.targets.length) {
+    return { status: 'unavailable', targets: [] };
+  }
+  const at = Date.parse(report.evaluatedAt) + afterMinutes * 60_000;
+  const targets = report.targets.map(({ address, resourceId }) => ({
+    address, resourceId,
+    options: report.recoveryOptions.filter(option => option.address === address && option.resourceId === resourceId).map(option => {
+      const projectedBlockers = [...option.blockers];
+      if (failedDependency && [option.recoveryPointArn, option.vaultArn, option.keyArn].includes(failedDependency)) {
+        projectedBlockers.push('SIMULATED_DEPENDENCY_FAILURE');
+      }
+      if (at >= Date.parse(option.expiresAt)) projectedBlockers.push('FRESHNESS_WINDOW_EXPIRED');
+      return { ...option, projectedBlockers };
+    }),
+  }));
+  return {
+    status: targets.every(target => target.options.some(option => !option.projectedBlockers.length)) ? 'paths_remain' : 'no_path',
+    targets,
+  };
 }

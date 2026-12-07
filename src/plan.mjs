@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+
 const MANAGED_ACTIONS = new Set([
   'no-op', 'create', 'read', 'update', 'delete', 'delete,create', 'create,delete',
 ]);
@@ -8,6 +11,8 @@ const UNSUPPORTED_DATABASE_TYPES = new Set([
 
 const VAULT_TYPES = new Set(['aws_backup_vault', 'aws_backup_logically_air_gapped_vault']);
 const VAULT_CONTROL_TYPES = new Set(['aws_backup_vault_lock_configuration', 'aws_backup_vault_policy']);
+// Policy resources can write an existing dependency even when Terraform calls the action a create.
+const ATTACHMENT_TYPES = new Set([...VAULT_CONTROL_TYPES, 'aws_kms_key_policy']);
 const SNAPSHOT_TYPES = new Set(['aws_db_snapshot', 'aws_db_snapshot_copy']);
 const KEY_TYPES = new Set([
   'aws_kms_key', 'aws_kms_key_policy', 'aws_kms_external_key', 'aws_kms_replica_key',
@@ -15,9 +20,12 @@ const KEY_TYPES = new Set([
 ]);
 const AWS_PROVIDERS = new Set(['registry.terraform.io/hashicorp/aws', 'registry.opentofu.org/hashicorp/aws']);
 
-const NAME = '[a-zA-Z_][a-zA-Z0-9_-]*';
-const INDEX = '(?:\\[(?:[0-9]+|"[a-zA-Z0-9_.-]{0,80}")\\])?';
-const RESOURCE_ADDRESS = new RegExp(`^(?:module\\.${NAME}${INDEX}\\.)*(${NAME})\\.${NAME}${INDEX}$`);
+const NAME = String.raw`[\p{ID_Start}_][\p{ID_Continue}-]*`;
+const HCL_STRING = String.raw`"(?:\$\$\{|%%\{|[$%](?!\{)|[^"\\$%\p{C}\p{Zl}\p{Zp}]|\\(?:["\\nrt]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}))*"`;
+const INDEX = String.raw`(?:\[(?:[0-9]+|${HCL_STRING})\])?`;
+const RESOURCE_ADDRESS = new RegExp(String.raw`^(?:module\.${NAME}${INDEX}\.)*(${NAME})\.${NAME}${INDEX}$`, 'u');
+const STRING_INDEX = new RegExp(String.raw`\[(${HCL_STRING})\]`, 'gu');
+const PLAIN_KEY = /^[A-Za-z0-9_.-]{0,80}$/u;
 const ARN_PREFIX = 'arn:aws(?:-[a-z][a-z0-9-]*)?';
 const ARN_REGION = '[a-z]{2,4}(?:-[a-z0-9]+)+-[0-9]+';
 const DB_NAME = '[a-z][a-z0-9]*(?:-[a-z0-9]+)*';
@@ -39,6 +47,23 @@ function safeMatch(value, pattern, maxLength) {
   return pattern.exec(value);
 }
 
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function reviewAddress(value) {
+  if (typeof value !== 'string' || value.length > 4096 || /[\p{C}\p{Zl}\p{Zp}]/u.test(value)) return null;
+  const match = RESOURCE_ADDRESS.exec(value);
+  if (!match) return null;
+  const type = match[1];
+  const display = value.replace(STRING_INDEX, (index, keyToken) => {
+    const label = keyToken.slice(1, -1);
+    return PLAIN_KEY.test(label) ? index : '["redacted#' + sha256(label) + '"]';
+  });
+  // Keep long module paths within the report's display limit without collapsing their identities.
+  return { type, address: display.length <= 400 ? display : type.slice(0, 200) + '.redacted_address["path#' + sha256(value) + '"]' };
+}
+
 function safeIdentifier(value, pattern, maxLength) {
   return safeMatch(value, pattern, maxLength)?.[0];
 }
@@ -51,10 +76,26 @@ function issue(code, address) {
   return address === undefined ? { code } : { code, address };
 }
 
-function field(change, key) {
-  const sensitive = change.before_sensitive;
-  if (sensitive === true || (isRecord(sensitive) && sensitive[key])) return undefined;
-  return change.before?.[key];
+function masked(mask, key) {
+  return mask === true || (isRecord(mask) && Boolean(mask[key]));
+}
+
+function field(change, key, state = 'before') {
+  if (masked(change[state + '_sensitive'], key) || (state === 'after' && masked(change.after_unknown, key))) {
+    return undefined;
+  }
+  return change[state]?.[key];
+}
+
+function isDescriptionOnlyKmsUpdate(type, action, change) {
+  if (type !== 'aws_kms_key' || action !== 'update' || !isRecord(change.before) || !isRecord(change.after) ||
+      !isRecord(change.after_unknown)) return false;
+  const { description: previous, ...before } = change.before;
+  const { description: next, ...after } = change.after;
+  // KMS description is provider metadata. Tags may control access through ABAC.
+  return typeof previous === 'string' && typeof next === 'string' && previous !== next &&
+    Object.entries(change.after_unknown).every(([key, value]) => key === 'description' || value === false) &&
+    isDeepStrictEqual(before, after);
 }
 
 function hasValue(value) {
@@ -89,7 +130,7 @@ function inspectTarget(resource, address, operation) {
   return { address, operation, arn, resourceId, accountId, region };
 }
 
-function inspectDependency(resource, address) {
+function inspectDependency(resource, address, state) {
   const { type, change } = resource;
   const result = { address, type };
 
@@ -97,8 +138,8 @@ function inspectDependency(resource, address) {
     const isVault = VAULT_TYPES.has(type);
     const arnField = isVault ? 'arn' : 'backup_vault_arn';
     const nameField = isVault ? 'name' : 'backup_vault_name';
-    const arn = safeIdentifier(field(change, arnField), VAULT_ARN, 256);
-    const name = safeIdentifier(field(change, nameField), VAULT_NAME, 50);
+    const arn = safeIdentifier(field(change, arnField, state), VAULT_ARN, 256);
+    const name = safeIdentifier(field(change, nameField, state), VAULT_NAME, 50);
     if (arn && name && arn.split(':').at(-1) !== name) return result;
     if (arn) result.arn = arn;
     if (name) result.name = name;
@@ -106,13 +147,13 @@ function inspectDependency(resource, address) {
   }
 
   if (SNAPSHOT_TYPES.has(type)) {
-    const arn = safeIdentifier(field(change, 'db_snapshot_arn'), SNAPSHOT_ARN, 384);
+    const arn = safeIdentifier(field(change, 'db_snapshot_arn', state), SNAPSHOT_ARN, 384);
     if (arn) result.arn = arn;
     return result;
   }
 
-  const value = field(change, 'key_id');
-  const resourceArn = safeIdentifier(field(change, 'arn'), KMS_ARN, 256);
+  const value = field(change, 'key_id', state);
+  const resourceArn = safeIdentifier(field(change, 'arn', state), KMS_ARN, 256);
   const keyIdArn = safeIdentifier(value, KMS_ARN, 256);
   if (resourceArn && keyIdArn && resourceArn !== keyIdArn) return result;
 
@@ -156,13 +197,14 @@ export function inspectPlan(doc) {
 
   for (const resource of doc.resource_changes) {
     if (isRecord(resource) && resource.mode === 'data') continue;
-    const match = isRecord(resource) && safeMatch(resource.address, RESOURCE_ADDRESS, 400);
-    if (!match || match[1] !== resource.type || resource.mode !== 'managed' || !isRecord(resource.change)) {
+    const parsed = isRecord(resource) && reviewAddress(resource.address);
+    if (!parsed || parsed.type !== resource.type || resource.mode !== 'managed' || !isRecord(resource.change)) {
       issues.push(issue('MALFORMED_RESOURCE_CHANGE'));
       continue;
     }
 
-    const { address, type, provider_name, change } = resource;
+    const { type, provider_name, change } = resource;
+    const { address } = parsed;
     const { actions } = change;
     if (!Array.isArray(actions) || !actions.every((action) => typeof action === 'string')) {
       issues.push(issue('MALFORMED_RESOURCE_CHANGE', address));
@@ -182,12 +224,26 @@ export function inspectPlan(doc) {
     const isDependency = VAULT_TYPES.has(type) || VAULT_CONTROL_TYPES.has(type) ||
       SNAPSHOT_TYPES.has(type) || KEY_TYPES.has(type);
     const isSupportedProvider = provider_name === undefined || AWS_PROVIDERS.has(provider_name);
-    if (isDependency && (isDelete || action === 'update')) {
-      if (!isSupportedProvider || !isRecord(change.before)) {
+    const readsBefore = isDependency && (isDelete || action === 'update');
+    const writesAttachment = ATTACHMENT_TYPES.has(type) && (actions.includes('create') || action === 'update');
+    const replacesDependency = isDependency && isDelete && actions.includes('create');
+    if (readsBefore || writesAttachment) {
+      if (!isSupportedProvider || (readsBefore && !isRecord(change.before))) {
         issues.push(issue('MALFORMED_RESOURCE_CHANGE', address));
         continue;
       }
-      dependencyChanges.push(inspectDependency(resource, address));
+      if (!isDescriptionOnlyKmsUpdate(type, action, change)) {
+        const prior = readsBefore ? inspectDependency(resource, address, 'before') : undefined;
+        if (prior) dependencyChanges.push(prior);
+        // Keep both destinations of a reassociated policy. A created physical resource
+        // whose new identity is not resolved cannot be matched to an existing backup.
+        if ((writesAttachment && (change.after !== undefined || action !== 'update')) ||
+            (replacesDependency && isRecord(change.after))) {
+          const next = inspectDependency(resource, address, 'after');
+          const identifiable = Boolean(next.arn || next.name || next.keyId);
+          if ((writesAttachment || identifiable) && !isDeepStrictEqual(prior, next)) dependencyChanges.push(next);
+        }
+      }
     }
 
     if (!isDelete) continue;

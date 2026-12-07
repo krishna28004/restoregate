@@ -3,6 +3,7 @@ import { inspectPlan } from './plan.mjs';
 import { parseEvidencePayload, verifyEvidence } from './evidence.mjs';
 
 const HOUR = 3_600_000;
+const MAX_REPORTED_OPTIONS = 512;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const messages = {
@@ -37,29 +38,32 @@ const messages = {
   NO_DATABASE_RETIREMENT: 'No supported destructive database change was found.',
 };
 
-function finding(code, address, dependency) {
+function finding(code, address, dependency, targetResourceId) {
   return { code, ...(address ? { address } : {}), message: messages[code] ?? 'Coverage could not be verified.',
-    ...(dependency ? { dependency } : {}) };
+    ...(dependency ? { dependency } : {}), ...(targetResourceId ? { targetResourceId } : {}) };
 }
 
-function dependencyFinding(changes, entry) {
-  let unknown;
+function dependencyFindings(changes, entry) {
+  const results = new Map();
   for (const change of changes) {
     const isKey = change.type.startsWith('aws_kms_');
     const isPoint = change.type.startsWith('aws_db_snapshot') || change.type === 'aws_backup_recovery_point';
     const expected = isKey ? entry.keyArn : isPoint ? entry.recoveryPointArn : entry.vaultArn;
     const dependency = { address: change.address, kind: isKey ? 'key' : isPoint ? 'snapshot' : 'vault' };
+    const key = dependency.kind + ':' + change.address;
     if (change.arn) {
       if (change.arn === expected) {
-        return { code: 'RECOVERY_DEPENDENCY_CHANGED', dependency: { ...dependency, arn: change.arn } };
+        results.set(key, { code: 'RECOVERY_DEPENDENCY_CHANGED', dependency: { ...dependency, arn: change.arn } });
       }
       continue;
     }
     const alias = isKey ? change.keyId : change.name;
     const expectedAlias = expected.split(isKey ? '/' : ':').at(-1);
-    if (!alias || alias === expectedAlias) unknown ??= dependency;
+    if ((!alias || alias === expectedAlias) && !results.has(key)) {
+      results.set(key, { code: 'RECOVERY_DEPENDENCY_UNKNOWN', dependency });
+    }
   }
-  return unknown ? { code: 'RECOVERY_DEPENDENCY_UNKNOWN', dependency: unknown } : null;
+  return [...results.values()];
 }
 
 function checkEntry(entry, dependencies, policy, now) {
@@ -94,9 +98,18 @@ function checkEntry(entry, dependencies, policy, now) {
       return candidatePartition === partition && region === vaultRegion && account === vaultAccount;
     });
   if (entry.copyStatus !== 'INDEPENDENT' || !independent) codes.push('COPY_NOT_INDEPENDENT');
-  const dependency = dependencyFinding(dependencies, entry);
-  if (dependency) codes.push(dependency.code);
-  return { codes, dependency };
+  const dependencyIssues = dependencyFindings(dependencies, entry);
+  return { codes, dependencyIssues };
+}
+
+function firstExpiry(entry, policy) {
+  const edge = Math.min(
+    Date.parse(entry.backupExpiresAt),
+    Math.floor(Date.parse(entry.backupCreatedAt) + HOUR * policy.maxBackupAgeHours) + 1,
+    Math.floor(Date.parse(entry.restoreCompletedAt) + HOUR * policy.maxRestoreAgeHours) + 1,
+    ...(entry.observedAt ? [Date.parse(entry.observedAt) + HOUR + 1] : []),
+  );
+  return new Date(edge).toISOString();
 }
 
 export function reviewPlan({
@@ -157,26 +170,43 @@ export function reviewPlan({
     JSON.stringify({ payload: evidence.payload, signature: evidence.signature }),
   );
   let blocked = plan.issues.length > 0 || planChanged;
+  report.recoveryOptions = [];
+  report.recoveryOptionsComplete = plan.issues.length === 0;
   for (const target of plan.targets) {
     const candidates = payload.entries.filter(entry => entry.databaseArn === target.arn);
     const exact = candidates.filter(entry => entry.resourceId === target.resourceId);
     if (!exact.length) {
-      report.findings.push(finding(candidates.length ? 'IDENTITY_MISMATCH' : 'NO_RECOVERY_POINT', target.address));
+      report.findings.push(finding(candidates.length ? 'IDENTITY_MISMATCH' : 'NO_RECOVERY_POINT', target.address, undefined, target.resourceId));
       blocked = true;
       continue;
     }
     const ranked = exact.map(entry => ({
       entry, ...checkEntry(entry, plan.dependencyChanges, policy, now.getTime()),
-    })).sort((a, b) => a.codes.length - b.codes.length ||
+    })).sort((a, b) => (a.codes.length + a.dependencyIssues.length) - (b.codes.length + b.dependencyIssues.length) ||
       Date.parse(b.entry.backupCreatedAt) - Date.parse(a.entry.backupCreatedAt) ||
       Date.parse(b.entry.restoreCompletedAt) - Date.parse(a.entry.restoreCompletedAt));
-    const { entry, codes, dependency } = ranked[0];
+    for (const option of ranked) {
+      if (report.recoveryOptions.length >= MAX_REPORTED_OPTIONS) {
+        report.recoveryOptionsComplete = false;
+        break;
+      }
+      const { recoveryPointArn, vaultArn, keyArn } = option.entry;
+      const blockers = [...new Set([...option.codes, ...option.dependencyIssues.map(issue => issue.code)])];
+      report.recoveryOptions.push({
+        address: target.address, resourceId: target.resourceId,
+        recoveryPointArn, vaultArn, keyArn, blockers,
+        decision: blockers.length ? 'block' : 'pass', expiresAt: firstExpiry(option.entry, policy),
+      });
+    }
+    const { entry, codes, dependencyIssues } = ranked[0];
     const { resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks } = entry;
     report.evidence.push({ address: target.address, resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt,
       backupExpiresAt, vaultArn, keyArn, checks, ...(entry.observedAt ? { observedAt: entry.observedAt } : {}) });
-    if (codes.length) blocked = true;
-    for (const code of codes.length ? codes : ['RECOVERY_VERIFIED']) {
-      report.findings.push(finding(code, target.address, dependency?.code === code ? dependency.dependency : undefined));
+    if (codes.length || dependencyIssues.length) blocked = true;
+    else report.findings.push(finding('RECOVERY_VERIFIED', target.address, undefined, target.resourceId));
+    for (const code of codes) report.findings.push(finding(code, target.address, undefined, target.resourceId));
+    for (const issue of dependencyIssues) {
+      report.findings.push(finding(issue.code, target.address, issue.dependency, target.resourceId));
     }
   }
   if (!blocked) report.decision = 'pass';
