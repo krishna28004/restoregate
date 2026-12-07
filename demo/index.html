@@ -50,6 +50,7 @@
           <button id="retry-report" class="utility-button" type="button">Retry scenario</button>
         </div>
         <article id="report" hidden>
+          <p id="report-trust" class="report-trust"></p>
           <header id="decision-card" class="decision-card" data-decision="pending">
             <div class="decision-main">
               <span id="decision-icon" class="decision-icon" aria-hidden="true"></span>
@@ -64,12 +65,38 @@
               <span class="field-label">Plan fingerprint</span>
               <code id="plan-digest" class="fingerprint"></code>
               <button id="copy-plan" class="utility-button" type="button">Copy fingerprint</button>
+              <p id="copy-status" class="copy-status" role="status" hidden></p>
             </div>
           </header>
 
           <section id="path-section" class="content-card path-card" aria-labelledby="path-title" hidden>
             <div class="card-header"><h3 id="path-title">Recovery path</h3></div>
             <div id="recovery-paths" class="card-body recovery-paths"></div>
+          </section>
+          <section class="content-card rehearsal-card" aria-labelledby="rehearsal-title">
+            <div class="card-header"><h3 id="rehearsal-title">Recovery rehearsal</h3><span class="rehearsal-mode">Simulation</span></div>
+            <div class="card-body rehearsal-body">
+              <p class="rehearsal-intro">See which recorded options would remain if time passes or a recovery dependency becomes unavailable.</p>
+              <div id="rehearsal-controls" class="rehearsal-controls" hidden>
+                <div class="rehearsal-field">
+                  <label for="rehearsal-time" class="field-label">Delay since report (minutes)</label>
+                  <input id="rehearsal-time" type="number" min="0" max="10080" step="1" value="0">
+                  <div class="rehearsal-presets" aria-label="Delay presets">
+                    <button type="button" class="utility-button" data-delay="0">Report time</button>
+                    <button type="button" class="utility-button" data-delay="60">+1 hour</button>
+                    <button type="button" class="utility-button" data-delay="1440">+1 day</button>
+                  </div>
+                </div>
+                <div class="rehearsal-field">
+                  <label for="rehearsal-dependency" class="field-label">Simulated outage</label>
+                  <select id="rehearsal-dependency"></select>
+                  <code id="rehearsal-selected-dependency" class="path-address" hidden></code>
+                </div>
+              </div>
+              <p id="rehearsal-status" class="rehearsal-status" role="status"></p>
+              <div id="rehearsal-results" class="rehearsal-results"></div>
+              <p class="rehearsal-note">This rehearsal uses recorded evidence and does not reverify AWS or authorize a change.</p>
+            </div>
           </section>
           <section id="findings-section" class="content-card findings-card" aria-labelledby="findings-title" hidden>
             <div class="card-header"><h3 id="findings-title">Findings</h3></div>
