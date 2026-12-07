@@ -1,4 +1,5 @@
 import { parseEvidencePayload } from './evidence.mjs';
+import { discoverAwsJobs, isAwsIdentifier } from './aws-discovery.mjs';
 
 const partition = 'aws(?:-[a-z0-9]+)*';
 const region = '[a-z]{2,4}(?:-[a-z0-9]+)+-[0-9]+';
@@ -11,7 +12,6 @@ const expressions = {
   snapshot: new RegExp(prefix + 'rds' + scope + 'snapshot:(awsbackup:[A-Za-z0-9][A-Za-z0-9._-]{0,255})$'),
   key: new RegExp(prefix + 'kms' + scope + 'key/([a-f0-9-]{36}|mrk-[a-f0-9]{32})$'),
 };
-const simple = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 const available = new Set(['AVAILABLE', 'COMPLETED']);
 
 function reject(code, message) {
@@ -40,16 +40,17 @@ function timestamp(value, label) {
 }
 
 function readOptions(config) {
-  const required = ['databaseArn', 'vaultArn', 'restoreTestingPlanArn', 'sourceProfile', 'recoveryProfile',
-    'copyJobId', 'restoreJobId'];
+  const required = ['databaseArn', 'vaultArn', 'restoreTestingPlanArn', 'sourceProfile', 'recoveryProfile'];
+  const jobFields = ['copyJobId', 'restoreJobId'];
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
-      Object.keys(config).length !== required.length || !required.every(key => Object.hasOwn(config, key))) {
-    reject('CONFIG_INVALID', 'Supply the exact collector configuration fields shown in the pilot guide.');
+      !required.every(key => Object.hasOwn(config, key)) ||
+      Object.keys(config).some(key => !required.includes(key) && !jobFields.includes(key))) {
+    reject('CONFIG_INVALID', 'Supply the collector configuration fields shown in the pilot guide.');
   }
-  for (const key of ['sourceProfile', 'recoveryProfile', 'copyJobId', 'restoreJobId']) {
-    if (typeof config[key] !== 'string' || !simple.test(config[key]) || /[\r\n]/u.test(config[key])) {
-      reject('CONFIG_INVALID', 'Use a valid AWS profile or job ID in ' + key + '.');
-    }
+  const pinned = jobFields.filter(key => Object.hasOwn(config, key));
+  if (pinned.length === 1) reject('CONFIG_INVALID', 'Pin both job IDs, or omit both for automatic discovery.');
+  for (const key of ['sourceProfile', 'recoveryProfile', ...pinned]) {
+    if (!isAwsIdentifier(config[key])) reject('CONFIG_INVALID', 'Use a valid AWS profile or job ID in ' + key + '.');
   }
   const db = parseArn(config.databaseArn, 'database');
   const vault = parseArn(config.vaultArn, 'vault');
@@ -63,6 +64,7 @@ function readOptions(config) {
 /** Collect one direct RDS copy using an injected read-only AWS command transport. */
 export async function collectAwsEvidence(config, call, clock = () => new Date()) {
   const observedAt = clock().getTime();
+  if (!Number.isFinite(observedAt)) reject('CONFIG_INVALID', 'The verifier clock is invalid.');
   const { db, vault, plan } = readOptions(config);
   const source = (service, operation, args = []) =>
     call({ profile: config.sourceProfile, region: db.region, service, operation, args });
@@ -76,10 +78,13 @@ export async function collectAwsEvidence(config, call, clock = () => new Date())
     reject('ACCOUNT_MISMATCH', 'The configured AWS profiles did not resolve to the expected accounts.');
   }
 
+  const jobs = config.copyJobId
+    ? { copyJobId: config.copyJobId, restoreJobId: config.restoreJobId }
+    : await discoverAwsJobs({ source, recovery, db, vault, plan, observedAt });
   const [instances, copyResponse, restore, vaultMetadata] = await Promise.all([
     source('rds', 'describe-db-instances', ['--db-instance-identifier', db.name]),
-    source('backup', 'describe-copy-job', ['--copy-job-id', config.copyJobId]),
-    recovery('backup', 'describe-restore-job', ['--restore-job-id', config.restoreJobId]),
+    source('backup', 'describe-copy-job', ['--copy-job-id', jobs.copyJobId]),
+    recovery('backup', 'describe-restore-job', ['--restore-job-id', jobs.restoreJobId]),
     recovery('backup', 'describe-backup-vault', ['--backup-vault-name', vault.name]),
   ]);
 
@@ -91,18 +96,19 @@ export async function collectAwsEvidence(config, call, clock = () => new Date())
   }
 
   const copy = copyResponse?.CopyJob;
-  if (copy?.CopyJobId !== config.copyJobId || copy.State !== 'COMPLETED' || copy.AccountId !== db.account ||
+  if (copy?.CopyJobId !== jobs.copyJobId || copy.State !== 'COMPLETED' || copy.AccountId !== db.account ||
       copy.ResourceArn !== db.arn || copy.ResourceType !== 'RDS' || copy.DestinationBackupVaultArn !== vault.arn) {
     reject('COPY_MISMATCH', 'The copy job did not establish a completed copy from this database into the configured vault.');
   }
   const sourceSnapshot = parseArn(copy.SourceRecoveryPointArn, 'snapshot', 'COPY_MISMATCH');
   const destination = parseArn(copy.DestinationRecoveryPointArn, 'snapshot', 'COPY_MISMATCH');
   const sourceVault = parseArn(copy.SourceBackupVaultArn, 'vault', 'COPY_MISMATCH');
-  if (!sameScope(sourceSnapshot, db) || !sameScope(sourceVault, db) || !sameScope(destination, vault)) {
+  if (!sameScope(sourceSnapshot, db) || !sameScope(sourceVault, db) || !sameScope(destination, vault) ||
+      (jobs.discoveredPointArn && destination.arn !== jobs.discoveredPointArn)) {
     reject('COPY_MISMATCH', 'The recovery point lineage does not match the configured accounts and regions.');
   }
 
-  if (restore?.RestoreJobId !== config.restoreJobId || restore.AccountId !== vault.account ||
+  if (restore?.RestoreJobId !== jobs.restoreJobId || restore.AccountId !== vault.account ||
       restore.BackupVaultArn !== vault.arn || restore.RecoveryPointArn !== destination.arn ||
       restore.ResourceType !== 'RDS' || restore.CreatedBy?.RestoreTestingPlanArn !== plan.arn ||
       (restore.SourceResourceArn && restore.SourceResourceArn !== db.arn)) {

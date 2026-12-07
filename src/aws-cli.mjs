@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
+const paginated = new Set(['backup list-copy-jobs', 'backup list-restore-jobs']);
 const allowed = new Set([
+  ...paginated,
   'sts get-caller-identity', 'rds describe-db-instances', 'rds describe-db-snapshots',
   'backup describe-copy-job', 'backup describe-restore-job', 'backup describe-backup-vault',
   'backup describe-recovery-point', 'kms describe-key',
@@ -15,7 +17,7 @@ export async function callAwsCli({ profile, region, service, operation, args }, 
   try {
     const { stdout } = await exec('aws', [
       service, operation, ...args, '--profile', profile, '--region', region,
-      '--output', 'json', '--no-cli-pager', '--no-cli-auto-prompt', '--no-paginate',
+      '--output', 'json', '--no-cli-pager', '--no-cli-auto-prompt', ...(paginated.has(command) ? [] : ['--no-paginate']),
     ], {
       env: { ...process.env, AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' },
       timeout: 40_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,

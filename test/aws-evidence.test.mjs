@@ -140,3 +140,105 @@ test('AWS CLI transport applies the region and profile and does not print raw er
     error.code === 'AWS_READ_FAILED' && !error.message.includes('credential information'));
   await assert.rejects(callAwsCli({ ...input, service: 'rds', operation: 'delete-db-instance' }), { code: 'AWS_OPERATION' });
 });
+
+function discoveryFixture() {
+  const { config, call, responses, commands } = fixture();
+  const named = { ...config };
+  delete config.copyJobId;
+  delete config.restoreJobId;
+  const copy = responses['src backup describe-copy-job'].CopyJob;
+  const restore = responses['recovery backup describe-restore-job'];
+  responses['src backup list-copy-jobs'] = { CopyJobs: [{ ...copy }] };
+  responses['recovery backup list-restore-jobs'] = { RestoreJobs: [{ ...restore }] };
+  return { config, named, call, responses, commands, copy, restore };
+}
+
+test('automatic discovery joins paginated copy and restore lists on the exact recovery point', async () => {
+  const { config, named, call, responses, commands, copy, restore } = discoveryFixture();
+  responses['src backup list-copy-jobs'].CopyJobs.push({
+    ...copy, CopyJobId: 'newest-but-untested', DestinationRecoveryPointArn: copiedPoint + '-untested',
+    CompletionDate: '2026-12-07T08:40:00Z',
+  });
+  responses['recovery backup list-restore-jobs'] = { RestoreJobs: [{
+    ...restore, RestoreJobId: 'unrelated-restore', RecoveryPointArn: copiedPoint + '-other',
+  }], NextToken: 'opaque==job-list-token' };
+  const payload = await collectAwsEvidence(config, async command => {
+    if (command.args.includes('--starting-token=opaque==job-list-token')) {
+      commands.push(command);
+      return { RestoreJobs: [{ ...restore }] };
+    }
+    return call(command);
+  }, clock);
+  assert.equal(payload.entries[0].recoveryPointArn, copiedPoint);
+  const copyList = commands.find(command => command.operation === 'list-copy-jobs');
+  assert.ok(copyList.args.includes(db) && copyList.args.includes(vault));
+  assert.ok(copyList.args.includes('2026-11-23T12:00:00.000Z'));
+  const restoreList = commands.find(command => command.operation === 'list-restore-jobs');
+  assert.ok(restoreList.args.includes(restorePlan));
+  assert.ok(!restoreList.args.includes('--by-status'));
+  assert.ok(commands.some(command => command.operation === 'describe-copy-job' && command.args.includes(named.copyJobId)));
+  assert.ok(commands.some(command => command.operation === 'describe-restore-job' && command.args.includes(named.restoreJobId)));
+});
+
+test('discovery does not hide the latest failed restore behind an earlier success', async () => {
+  const { config, call, responses, commands, restore } = discoveryFixture();
+  const failure = { ...restore, RestoreJobId: 'more-recent-attempt', CreationDate: '2026-12-07T09:00:00Z', Status: 'FAILED' };
+  responses['recovery backup list-restore-jobs'].RestoreJobs.push(failure);
+  responses['recovery backup describe-restore-job'] = failure;
+  await assert.rejects(collectAwsEvidence(config, call, clock), { code: 'VALIDATION_NOT_SUCCESSFUL' });
+  assert.ok(commands.some(command => command.operation === 'describe-restore-job' && command.args.includes(failure.RestoreJobId)));
+});
+
+test('discovery refuses ties and never picks by AWS response order', async () => {
+  const { config, call, responses, restore } = discoveryFixture();
+  responses['recovery backup list-restore-jobs'].RestoreJobs.push({ ...restore, RestoreJobId: 'parallel-attempt' });
+  await assert.rejects(collectAwsEvidence(config, call, clock), { code: 'DISCOVERY_AMBIGUOUS' });
+});
+
+test('discovery fails when copies and restores cannot be joined', async () => {
+  const { config, call, responses, restore } = discoveryFixture();
+  responses['recovery backup list-restore-jobs'].RestoreJobs = [{ ...restore, BackupVaultArn: vault + '-other' }];
+  await assert.rejects(collectAwsEvidence(config, call, clock), { code: 'DISCOVERY_NO_PAIR' });
+});
+
+test('discovery refuses a previously selected copy that now describes another point', async () => {
+  const { config, call, responses } = discoveryFixture();
+  responses['src backup describe-copy-job'].CopyJob.DestinationRecoveryPointArn = copiedPoint + '-changed';
+  await assert.rejects(collectAwsEvidence(config, call, clock), { code: 'COPY_MISMATCH' });
+});
+
+test('discovery rejects incomplete or repeating pagination', async () => {
+  const { config, call, commands, copy } = discoveryFixture();
+  let pages = 0;
+  await assert.rejects(collectAwsEvidence(config, async command => {
+    if (command.operation === 'list-copy-jobs') {
+      pages += 1;
+      return { CopyJobs: pages === 1 ? [copy] : [], NextToken: 'token-' + pages };
+    }
+    return call(command);
+  }, clock), { code: 'DISCOVERY_LIMIT' });
+  assert.equal(pages, 4);
+  assert.ok(!commands.some(command => command.operation === 'describe-copy-job'));
+  await assert.rejects(collectAwsEvidence(config, async command => {
+    return command.operation === 'list-copy-jobs' ? { CopyJobs: [copy], NextToken: 'repeat' } : call(command);
+  }, clock), { code: 'DISCOVERY_RESPONSE_INVALID' });
+});
+
+test('one pinned job ID is rejected before any AWS request', async () => {
+  const { config, call, commands } = discoveryFixture();
+  config.copyJobId = 'copy-example';
+  await assert.rejects(collectAwsEvidence(config, call, clock), { code: 'CONFIG_INVALID' });
+  assert.equal(commands.length, 0);
+});
+
+test('AWS CLI keeps managed pagination enabled for list operations', async () => {
+  await callAwsCli({
+    profile: 'src', region, service: 'backup', operation: 'list-copy-jobs',
+    args: ['--page-size', '100', '--max-items', '100', '--starting-token=opaque=='],
+  }, async (file, args) => {
+    assert.equal(file, 'aws');
+    assert.ok(args.includes('--starting-token=opaque=='));
+    assert.ok(!args.includes('--no-paginate'));
+    return { stdout: '{"CopyJobs":[]}' };
+  });
+});

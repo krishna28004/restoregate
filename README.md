@@ -39,7 +39,7 @@ The repo includes a composite GitHub Action. Pin it to a reviewed commit, set up
 
 ## AWS pilot
 
-The read-only collector verifies the live database, cross-account copy, restore test, and destination recovery settings before signing. It uses two AWS CLI profiles and an existing restore testing plan. [AWS pilot setup](docs/aws-pilot.md)
+The read-only collector verifies the live database, cross-account copy, restore test, and destination recovery settings before signing. It uses two AWS CLI profiles and an existing restore testing plan. It can match the copy and restore jobs automatically and run a preflight without a signing key. [AWS pilot setup](docs/aws-pilot.md)
 
 ## What a decision covers
 
