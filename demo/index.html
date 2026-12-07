@@ -12,26 +12,33 @@
   <header class="site-header">
     <div class="shell site-header-inner">
       <div class="product"><span class="product-mark" aria-hidden="true">RG</span><span>RestoreGate</span></div>
-      <span class="environment"><span aria-hidden="true"></span> Demo environment</span>
+      <span class="environment"><span aria-hidden="true"></span><b id="source-label">Sample scenario</b></span>
     </div>
   </header>
 
   <main class="shell">
     <div class="intro">
       <h1>Production change review</h1>
-      <p>See how RestoreGate checks a Terraform plan against recovery evidence for the database it would remove.</p>
+      <p>Inspect the database, its tested recovery point, and the dependencies that a Terraform change could affect.</p>
     </div>
 
     <div class="workspace">
       <aside class="scenarios" aria-labelledby="scenarios-title">
-        <h2 id="scenarios-title">Scenarios</h2>
+        <section class="report-import" aria-labelledby="import-title">
+          <h2 id="import-title">Your report</h2>
+          <p>Open a RestoreGate JSON export. The file stays in this browser tab.</p>
+          <input id="report-file" type="file" accept=".json,application/json" hidden>
+          <button id="open-report" class="utility-button import-button" type="button" aria-describedby="import-status">Open report</button>
+          <p id="import-status" class="import-status" role="status" hidden></p>
+        </section>
+        <h2 id="scenarios-title">Sample scenarios</h2>
         <p>Try a passing review, then change one condition.</p>
         <div id="scenario-list" class="scenario-list" role="group" aria-labelledby="scenarios-title"></div>
         <p id="scenario-error" class="error" hidden></p>
         <button id="retry-scenarios" class="utility-button" type="button" hidden>Retry loading scenarios</button>
       </aside>
 
-      <section id="review" class="review" tabindex="-1" aria-label="Scenario review" aria-busy="false">
+      <section id="review" class="review" tabindex="-1" aria-label="Change review" aria-busy="false">
         <p id="loading" class="notice" hidden>Loading scenario…</p>
         <noscript><p class="notice error">Enable JavaScript to run the interactive review demo.</p></noscript>
         <div id="report-error" class="notice error" hidden>
@@ -55,6 +62,10 @@
             </div>
           </header>
 
+          <section id="path-section" class="content-card path-card" aria-labelledby="path-title" hidden>
+            <div class="card-header"><h3 id="path-title">Recovery path</h3></div>
+            <div id="recovery-paths" class="card-body recovery-paths"></div>
+          </section>
           <section id="findings-section" class="content-card findings-card" aria-labelledby="findings-title" hidden>
             <div class="card-header"><h3 id="findings-title">Findings</h3></div>
             <ul id="findings" class="findings"></ul>

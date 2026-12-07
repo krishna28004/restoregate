@@ -1,3 +1,5 @@
+import { normalizeReviewReport, readReviewFile } from './report.mjs';
+
 const $ = (id) => document.getElementById(id);
 
 const scenarioList = $('scenario-list');
@@ -9,6 +11,8 @@ const reportError = $('report-error');
 const retryScenarios = $('retry-scenarios');
 const announcement = $('announcement');
 const copyPlan = $('copy-plan');
+const reportFile = $('report-file');
+const importStatus = $('import-status');
 
 const decisions = {
   pass: { title: 'Recovery check passed', icon: '✓' },
@@ -21,6 +25,7 @@ let activeScenario;
 let activeRequest;
 let fingerprint = '';
 let scenarioSource = 'server';
+let viewRevision = 0;
 
 const timeFormat = new Intl.DateTimeFormat('en', {
   dateStyle: 'medium',
@@ -117,6 +122,10 @@ function renderFindings(findings) {
     if (finding.code === 'NO_DATABASE_RETIREMENT') badge.classList.add('informational');
     row.append(badge, element('p', finding.message));
     if (finding.address) row.append(element('code', finding.address, 'finding-address'));
+    if (finding.dependency) {
+      row.append(element('span', 'Recovery dependency', 'field-label'),
+        element('code', finding.dependency.address, 'finding-address'));
+    }
     list.append(row);
   }
   $('findings-section').hidden = findings.length === 0;
@@ -130,20 +139,64 @@ function renderReviewFingerprints(data) {
   $('review-fingerprint-card').hidden = !fields.length;
 }
 
-function renderReport(scenario, data) {
-  if (!data || data.schemaVersion !== 1 || !Object.hasOwn(decisions, data.decision)) {
-    throw new Error('Unsupported review response');
+function resourceName(arn) {
+  return arn?.split(/[:/]/u).at(-1);
+}
+
+function renderRecoveryPaths({ targets, evidence, findings }) {
+  const paths = $('recovery-paths');
+  paths.replaceChildren();
+  const evidenceByTarget = new Map(evidence.map(entry => [entry.address, entry]));
+  const changesByTarget = new Map();
+  for (const item of findings) {
+    if (item.dependency) {
+      const key = item.address + ':' + item.dependency.kind;
+      changesByTarget.set(key, item);
+    }
   }
+  for (const target of targets) {
+    const entry = evidenceByTarget.get(target.address);
+    const container = element('div', undefined, 'path-entry');
+    const list = element('ol', undefined, 'path-list');
+    const nodes = [
+      { kind: 'database', label: 'Database', value: target.resourceId, arn: target.arn },
+      { kind: 'snapshot', label: 'Tested recovery point', value: resourceName(entry?.recoveryPointArn), arn: entry?.recoveryPointArn },
+      { kind: 'vault', label: 'Recovery vault', value: resourceName(entry?.vaultArn), arn: entry?.vaultArn },
+      { kind: 'key', label: 'Encryption key', value: resourceName(entry?.keyArn), arn: entry?.keyArn },
+    ];
+    for (const node of nodes) {
+      const step = element('li', undefined, 'path-step');
+      const change = changesByTarget.get(target.address + ':' + node.kind);
+      if (change) step.dataset.state = change.code === 'RECOVERY_DEPENDENCY_CHANGED' ? 'changed' : 'unknown';
+      else if (!node.value) step.dataset.state = 'missing';
+
+      const value = element('span', node.value ?? (node.kind === 'snapshot' ? 'No matching evidence' : 'Unavailable'), 'path-value');
+      if (node.arn) value.title = node.arn;
+      step.append(element('span', node.label, 'field-label'), value);
+      if (change) {
+        step.append(element('strong', step.dataset.state === 'changed' ? 'Changed in plan' : 'Change needs review', 'path-status'),
+          element('code', change.dependency.address, 'path-address'));
+      }
+      list.append(step);
+    }
+    if (targets.length > 1) container.append(element('code', target.address, 'path-address'));
+    container.append(list);
+    paths.append(container);
+  }
+  $('path-section').hidden = !targets.length;
+}
+
+function renderReport(context, data) {
   const decision = decisions[data.decision];
-  const findings = data.findings || [];
-  const targets = data.targets || [];
-  const evidence = data.evidence || [];
+  const { findings, targets, evidence } = data;
+  const heading = context.imported ? 'Recorded outcome · ' + decision.title : decision.title;
 
   $('decision-card').dataset.decision = data.decision;
   $('decision-icon').textContent = decision.icon;
-  $('scenario-title').textContent = scenario.label;
-  $('decision-title').textContent = decision.title;
-  $('decision-detail').textContent = scenario.description || '';
+  $('source-label').textContent = context.imported ? 'Local report' : 'Sample scenario';
+  $('scenario-title').textContent = context.label;
+  $('decision-title').textContent = heading;
+  $('decision-detail').textContent = context.description || '';
 
   fingerprint = typeof data.planDigest === 'string' ? data.planDigest : '';
   $('plan').hidden = !fingerprint;
@@ -154,15 +207,17 @@ function renderReport(scenario, data) {
   copyPlan.hidden = !canCopy;
   copyPlan.textContent = 'Copy fingerprint';
 
+  renderRecoveryPaths(data);
   renderFindings(findings);
   renderTargets(targets);
   renderEvidence(evidence);
   renderReviewFingerprints(data);
-  $('report-note').textContent = data.mode === 'signed'
-    ? 'This scenario uses signed evidence. Preview decisions do not apply Terraform plans.'
-    : 'This scenario uses fixture data. The demo never applies a Terraform plan or changes AWS resources.';
+  $('report-note').textContent = context.imported
+    ? 'This view shows the outcome recorded in the file. Use the CLI with trusted evidence to verify or refresh a decision.' +
+      (data.mode === 'demo' ? ' This file contains sample evidence.' : '')
+    : 'This scenario uses sample evidence.';
   report.hidden = false;
-  announcement.textContent = `${scenario.label}. ${decision.title}.`;
+  announcement.textContent = context.label + '. ' + heading + '.';
 }
 
 async function getJSON(path, signal) {
@@ -186,6 +241,8 @@ function renderScenarios() {
 }
 
 async function selectScenario(scenario) {
+  viewRevision += 1;
+  importStatus.hidden = true;
   const request = new AbortController();
   activeRequest?.abort();
   activeRequest = request;
@@ -206,7 +263,7 @@ async function selectScenario(scenario) {
     const path = scenarioSource === 'static' ? `./data/${id}.json` : `./api/scenarios/${id}`;
     const data = await getJSON(path, request.signal);
     if (activeRequest !== request) return;
-    renderReport(scenario, data);
+    renderReport(scenario, normalizeReviewReport(data));
   } catch (error) {
     if (activeRequest !== request || error.name === 'AbortError') return;
     const message = `The ${scenario.label} review could not be loaded.`;
@@ -221,12 +278,46 @@ async function selectScenario(scenario) {
   }
 }
 
+async function showLocalReport(file) {
+  const revision = ++viewRevision;
+  importStatus.classList.remove('error');
+  importStatus.textContent = 'Reading the report…';
+  importStatus.hidden = false;
+
+  try {
+    const data = await readReviewFile(file);
+    if (viewRevision !== revision) return;
+    activeRequest?.abort();
+    activeRequest = undefined;
+    activeScenario = undefined;
+    loading.hidden = true;
+    reportError.hidden = true;
+    review.setAttribute('aria-busy', 'false');
+    renderScenarios();
+    renderReport({
+      label: 'Imported ' + (data.mode === 'demo' ? 'sample report' : 'report'),
+      description: 'Evaluated ' + asTime(data.evaluatedAt) + '.',
+      imported: true,
+    }, data);
+    importStatus.textContent = 'Report opened locally.';
+    review.focus();
+  } catch (error) {
+    if (viewRevision !== revision) return;
+    importStatus.classList.add('error');
+    importStatus.textContent = error.message;
+  }
+}
+
 async function loadScenarios() {
+  const startingRevision = viewRevision;
   scenarioError.hidden = true;
   retryScenarios.disabled = true;
-  loading.hidden = false;
-  loading.textContent = 'Loading scenarios…';
-  review.setAttribute('aria-busy', 'true');
+  const showLoading = report.hidden && !activeScenario;
+  if (showLoading) {
+    loading.hidden = false;
+    loading.textContent = 'Loading scenarios…';
+    review.setAttribute('aria-busy', 'true');
+  }
 
   try {
     try {
@@ -239,19 +330,27 @@ async function loadScenarios() {
     if (!Array.isArray(scenarios) || !scenarios.length) throw new Error('No scenarios returned');
     retryScenarios.hidden = true;
     renderScenarios();
-    await selectScenario(scenarios[0]);
+    if (viewRevision === startingRevision && !activeScenario && report.hidden) await selectScenario(scenarios[0]);
   } catch {
-    loading.hidden = true;
-    scenarioError.textContent = 'Could not load scenarios. Check that the demo server is running.';
+    scenarioError.textContent = 'Could not load sample scenarios.';
     scenarioError.hidden = false;
     retryScenarios.hidden = false;
-    review.setAttribute('aria-busy', 'false');
-    announcement.textContent = scenarioError.textContent;
+    if (viewRevision === startingRevision && report.hidden) announcement.textContent = scenarioError.textContent;
   } finally {
+    if (showLoading && !activeScenario) {
+      loading.hidden = true;
+      review.setAttribute('aria-busy', 'false');
+    }
     retryScenarios.disabled = false;
   }
 }
 
+$('open-report').addEventListener('click', () => reportFile.click());
+reportFile.addEventListener('change', () => {
+  const file = reportFile.files?.[0];
+  reportFile.value = '';
+  if (file) showLocalReport(file);
+});
 retryScenarios.addEventListener('click', loadScenarios);
 $('retry-report').addEventListener('click', () => {
   if (activeScenario) selectScenario(activeScenario);

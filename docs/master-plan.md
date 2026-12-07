@@ -26,7 +26,7 @@ The first release uses Node.js 22+ because a built-in HTTP server, testing, and 
 
 ## Trust boundary
 
-Trusted components are the workflow definition and runner, the tool version, the chosen public key, and the system that collected and signed the evidence. Treat the Terraform JSON and evidence files as untrusted inputs. GitHub summaries emit fixed messages and a plan fingerprint. The JSON report includes allowlisted IDs, timestamps and check labels, which may still be private to an organization.
+Trusted components are the workflow definition and runner, the tool version, the chosen public key, and the system that collected and signed the evidence. Treat the Terraform JSON and evidence files as untrusted inputs. GitHub summaries emit fixed messages, any matched dependency address, and a plan fingerprint. The JSON report includes allowlisted IDs, timestamps and check labels, which may still be private to an organization.
 
 The public key protects against evidence modification and spoofing by parties that do not hold the private key. It cannot prove an issuer's operational claims independently. A recovery point can change between a drill and deploy. AWS Backup, IAM, external resources, KMS grants, separate plans, lifecycle changes, and a compromised issuer are outside the guarantee. An ordinary database name or a recent timestamp alone is insufficient.
 

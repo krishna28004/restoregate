@@ -72,6 +72,11 @@ code { font-family: var(--mono); }
 .scenario-button strong { display: block; font-size: .82rem; line-height: 1.4; font-weight: 700; }
 .scenario-button small { display: block; margin-top: .15rem; color: var(--muted); font-size: .74rem; line-height: 1.42; }
 .scenarios > .utility-button { margin-top: .5rem; }
+.report-import { margin: 0 .35rem .95rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.report-import h2 { margin-inline: 0; }
+.report-import p { margin-top: .4rem; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.report-import .import-status.error { color: var(--red); }
+.import-button { margin-top: .6rem; padding: .48rem .72rem; }
 
 .review { min-width: 0; }
 .review:focus { outline: none; }
@@ -107,7 +112,21 @@ code { font-family: var(--mono); }
 .utility-button:hover { background: #e8f2eb; }
 
 .content-card { min-width: 0; }
-.findings-card, .details-grid { margin-top: .9rem; }
+.findings-card, .details-grid, .path-card { margin-top: .9rem; }
+.recovery-paths { display: grid; gap: .75rem; padding-top: .75rem; }
+.path-entry { display: grid; gap: .35rem; min-width: 0; }
+.path-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.path-step { display: grid; align-content: start; gap: .23rem; min-width: 0; padding: .64rem; border: 1px solid var(--line); border-radius: .45rem; background: #f7f9f5; }
+.path-step[data-state="changed"] { border-color: #e4c6be; background: var(--red-soft); }
+.path-step[data-state="unknown"] { border-color: #d8c6a0; background: #faf6ea; }
+.path-step[data-state="missing"] { border-style: dashed; }
+.path-value, .path-address { overflow-wrap: anywhere; }
+.path-value { font: .7rem/1.45 var(--mono); }
+.path-address { color: var(--muted); font: .7rem/1.45 var(--mono); }
+.path-status { color: var(--red); font-size: .7rem; }
+.path-step[data-state="unknown"] .path-status { color: #68501a; }
+@media (max-width: 62rem) { .path-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 25rem) { .path-list { grid-template-columns: minmax(0, 1fr); } }
 .card-header { display: flex; align-items: center; gap: .55rem; padding: .9rem 1.05rem; border-bottom: 1px solid #e5ebe5; }
 .card-icon { display: inline-grid; place-items: center; min-width: 1.6rem; min-height: 1.6rem; color: var(--green); background: var(--green-soft); border-radius: .37rem; font: .95rem var(--mono); }
 .card-body { padding: .15rem 1.05rem .95rem; }

@@ -36,31 +36,29 @@ const messages = {
   NO_DATABASE_RETIREMENT: 'No supported destructive database change was found.',
 };
 
-function finding(code, address) {
-  return { code, ...(address ? { address } : {}), message: messages[code] ?? 'Coverage could not be verified.' };
+function finding(code, address, dependency) {
+  return { code, ...(address ? { address } : {}), message: messages[code] ?? 'Coverage could not be verified.',
+    ...(dependency ? { dependency } : {}) };
 }
 
 function dependencyFinding(changes, entry) {
-  let unknown = false;
+  let unknown;
   for (const change of changes) {
     const isKey = change.type.startsWith('aws_kms_');
     const isPoint = change.type.startsWith('aws_db_snapshot') || change.type === 'aws_backup_recovery_point';
     const expected = isKey ? entry.keyArn : isPoint ? entry.recoveryPointArn : entry.vaultArn;
+    const dependency = { address: change.address, kind: isKey ? 'key' : isPoint ? 'snapshot' : 'vault' };
     if (change.arn) {
-      if (change.arn === expected) return 'RECOVERY_DEPENDENCY_CHANGED';
+      if (change.arn === expected) {
+        return { code: 'RECOVERY_DEPENDENCY_CHANGED', dependency: { ...dependency, arn: change.arn } };
+      }
       continue;
     }
-    if (isKey && change.keyId) {
-      if (change.keyId === expected.split('/').at(-1)) return 'RECOVERY_DEPENDENCY_UNKNOWN';
-      continue;
-    }
-    if (!isKey && change.name) {
-      if (change.name === expected.split(':').at(-1)) return 'RECOVERY_DEPENDENCY_UNKNOWN';
-      continue;
-    }
-    unknown = true;
+    const alias = isKey ? change.keyId : change.name;
+    const expectedAlias = expected.split(isKey ? '/' : ':').at(-1);
+    if (!alias || alias === expectedAlias) unknown ??= dependency;
   }
-  return unknown ? 'RECOVERY_DEPENDENCY_UNKNOWN' : null;
+  return unknown ? { code: 'RECOVERY_DEPENDENCY_UNKNOWN', dependency: unknown } : null;
 }
 
 function checkEntry(entry, dependencies, policy, now) {
@@ -95,8 +93,8 @@ function checkEntry(entry, dependencies, policy, now) {
     });
   if (entry.copyStatus !== 'INDEPENDENT' || !independent) codes.push('COPY_NOT_INDEPENDENT');
   const dependency = dependencyFinding(dependencies, entry);
-  if (dependency) codes.push(dependency);
-  return codes;
+  if (dependency) codes.push(dependency.code);
+  return { codes, dependency };
 }
 
 export function reviewPlan({
@@ -161,16 +159,18 @@ export function reviewPlan({
       continue;
     }
     const ranked = exact.map(entry => ({
-      entry, codes: checkEntry(entry, plan.dependencyChanges, policy, now.getTime()),
+      entry, ...checkEntry(entry, plan.dependencyChanges, policy, now.getTime()),
     })).sort((a, b) => a.codes.length - b.codes.length ||
       Date.parse(b.entry.backupCreatedAt) - Date.parse(a.entry.backupCreatedAt) ||
       Date.parse(b.entry.restoreCompletedAt) - Date.parse(a.entry.restoreCompletedAt));
-    const { entry, codes } = ranked[0];
+    const { entry, codes, dependency } = ranked[0];
     const { resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks } = entry;
     report.evidence.push({ address: target.address, resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt,
       backupExpiresAt, vaultArn, keyArn, checks, ...(entry.observedAt ? { observedAt: entry.observedAt } : {}) });
     if (codes.length) blocked = true;
-    for (const code of codes.length ? codes : ['RECOVERY_VERIFIED']) report.findings.push(finding(code, target.address));
+    for (const code of codes.length ? codes : ['RECOVERY_VERIFIED']) {
+      report.findings.push(finding(code, target.address, dependency?.code === code ? dependency.dependency : undefined));
+    }
   }
   if (!blocked) report.decision = 'pass';
   report.reviewDigest = sha256(JSON.stringify({

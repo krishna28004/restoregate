@@ -4,7 +4,7 @@ import { scenarios } from '../fixtures/scenarios.mjs';
 
 const output = new URL('../dist/', import.meta.url);
 await mkdir(output, { recursive: true });
-for (const name of ['index.html', 'styles.css', 'app.mjs']) {
+for (const name of ['index.html', 'styles.css', 'app.mjs', 'report.mjs']) {
   await cp(new URL('../demo/' + name, import.meta.url), new URL(name, output));
 }
 await mkdir(new URL('data/', output), { recursive: true });

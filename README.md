@@ -10,13 +10,15 @@ npm run demo
 
 Open [localhost:4175](http://127.0.0.1:4175). The built-in scenarios use synthetic evidence. Try **AWS evidence expired** to see why a past restore does not replace a fresh AWS observation. In **Recovery key removed**, a previously healthy restore is blocked because the same plan changes the KMS key.
 
+To inspect one of your own checks, export it with `--format json` and choose **Open report**. The viewer reads the file locally and displays the recorded outcome, evaluation time, and recovery path. It accepts RestoreGate report JSON up to 2 MB. Keep raw Terraform plans and evidence envelopes out of the viewer.
+
 ## Review a plan
 
 Generate the review JSON from the saved plan in a trusted workspace. Keep it out of artifacts and pull request comments, because Terraform can expose sensitive values in plaintext. Use a Terraform version that emits the explicit `complete` flag. [HashiCorp JSON format](https://developer.hashicorp.com/terraform/internals/json-format) · [terraform show](https://developer.hashicorp.com/terraform/cli/commands/show)
 
 ```sh
 terraform show -json change.tfplan > review.plan.json
-node src/cli.mjs check --plan review.plan.json --format json
+node src/cli.mjs check --plan review.plan.json --format json > review.local.json
 ```
 
 For a destructive change, the CLI requires an evidence envelope signed by a separately trusted verifier. Point it at a public key that the proposal author cannot replace.

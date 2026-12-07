@@ -91,7 +91,25 @@ test('deleting the verified recovery snapshot in the same plan blocks review', (
   });
   const report = reviewPlan({ planBytes: serialize(plan), evidence: payload, demo: true, now: demoClock });
   assert.equal(report.decision, 'block');
-  assert.ok(codes(report).includes('RECOVERY_DEPENDENCY_CHANGED'));
+  const finding = report.findings.find(item => item.code === 'RECOVERY_DEPENDENCY_CHANGED');
+  assert.deepEqual(finding.dependency, {
+    address: 'aws_db_snapshot.recovery', kind: 'snapshot', arn: entry.recoveryPointArn,
+  });
+});
+
+test('a vault change with only a matching name is attributed but remains uncertain', () => {
+  const { plan, payload } = loadScenario('healthy');
+  plan.resource_changes.push({
+    address: 'aws_backup_vault_policy.recovery',
+    mode: 'managed',
+    type: 'aws_backup_vault_policy',
+    provider_name: 'registry.terraform.io/hashicorp/aws',
+    change: { actions: ['update'], before: { backup_vault_name: 'recovery' }, after: {} },
+  });
+  const report = reviewPlan({ planBytes: serialize(plan), evidence: payload, demo: true, now: demoClock });
+  assert.equal(report.decision, 'block');
+  const finding = report.findings.find(item => item.code === 'RECOVERY_DEPENDENCY_UNKNOWN');
+  assert.deepEqual(finding.dependency, { address: 'aws_backup_vault_policy.recovery', kind: 'vault' });
 });
 
 test('review fingerprints distinguish an earlier pass from a later block', () => {

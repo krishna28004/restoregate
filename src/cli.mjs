@@ -8,7 +8,8 @@ const summary = report => [
   '## RestoreGate · ' + report.decision.toUpperCase(),
   '',
   'Plan SHA-256: ' + report.planDigest,
-  ...report.findings.map(item => '- ' + item.code + ' · ' + item.message),
+  ...report.findings.map(item => '- ' + item.code + ' · ' + item.message +
+    (item.dependency ? ' Recovery dependency: ' + item.dependency.address : '')),
   '',
 ].join('\n');
 
