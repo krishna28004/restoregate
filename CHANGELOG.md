@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Added a native Windows recovery app with per-user setup, Recycle Bin copying, checksum-verified folder backups, and guided Windows File Recovery.
+- Bundled the existing Terraform review and recovery rehearsal workbench inside the desktop application.
+- Added Windows recovery, packaging, and preview verification to CI.
+
 ## 0.6.0
 
 - Evaluate and export alternate tested recovery options. Rehearse a dependency failure or elapsed time in the local viewer.
