@@ -1,0 +1,171 @@
+import { createHash } from 'node:crypto';
+import { inspectPlan } from './plan.mjs';
+import { parseEvidencePayload, verifyEvidence } from './evidence.mjs';
+
+const HOUR = 3_600_000;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+const messages = {
+  INVALID_PLAN: 'Supply valid Terraform plan JSON.',
+  PLAN_CHANGED: 'The plan no longer matches the reviewed fingerprint. Inspect the new plan.' ,
+  UNSUPPORTED_PLAN_FORMAT: 'The Terraform plan format is unsupported.',
+  INCOMPLETE_PLAN: 'A complete, successful Terraform plan is required.',
+  UNSUPPORTED_ACTION_INVOCATION: 'The plan invokes an action whose effect is unknown.',
+  MALFORMED_RESOURCE_CHANGE: 'The plan contains a malformed resource change.',
+  UNSUPPORTED_RESOURCE_ACTION: 'The plan contains an action whose effect is unknown.',
+  UNSUPPORTED_DATABASE_CHANGE: 'The database change is outside this check’s supported coverage.',
+  INVALID_TARGET_IDENTITY: 'The exact AWS database identity could not be determined.',
+  EVIDENCE_REQUIRED: 'Provide signed restore evidence and a trusted public key.',
+  EVIDENCE_FORMAT: 'The signed evidence envelope is malformed.',
+  EVIDENCE_KEY: 'The verifier key must be a valid Ed25519 public key.',
+  EVIDENCE_SIGNATURE: 'The evidence signature did not verify against the trusted key.',
+  EVIDENCE_SCHEMA: 'The evidence payload does not match the supported schema.',
+  NO_RECOVERY_POINT: 'No recovery point was supplied for this database.',
+  IDENTITY_MISMATCH: 'Evidence refers to a different immutable database ID.',
+  RECOVERY_CLOCK_INVALID: 'Recovery evidence has inconsistent or future timestamps.',
+  RECOVERY_POINT_EXPIRED: 'The tested recovery point has expired.',
+  BACKUP_STALE: 'The tested recovery point exceeds the allowed backup age.',
+  RESTORE_STALE: 'The restore drill exceeds the allowed verification age.',
+  RESTORE_NOT_COMPLETED: 'The recovery point has no completed restore drill.',
+  VALIDATION_NOT_SUCCESSFUL: 'The restored database has no successful application validation.',
+  COPY_NOT_INDEPENDENT: 'Independent recovery storage has not been attested.',
+  RECOVERY_DEPENDENCY_CHANGED: 'This plan changes a dependency of the tested recovery path.',
+  RECOVERY_DEPENDENCY_UNKNOWN: 'A changed recovery dependency could not be ruled out.',
+  RECOVERY_VERIFIED: 'A tested recovery point meets this policy for this database.',
+  NO_DATABASE_RETIREMENT: 'No supported destructive database change was found.',
+};
+
+function finding(code, address) {
+  return { code, ...(address ? { address } : {}), message: messages[code] ?? 'Coverage could not be verified.' };
+}
+
+function dependencyFinding(changes, entry) {
+  let unknown = false;
+  for (const change of changes) {
+    const isKey = change.type.startsWith('aws_kms_');
+    const isPoint = change.type.startsWith('aws_db_snapshot') || change.type === 'aws_backup_recovery_point';
+    const expected = isKey ? entry.keyArn : isPoint ? entry.recoveryPointArn : entry.vaultArn;
+    if (change.arn) {
+      if (change.arn === expected) return 'RECOVERY_DEPENDENCY_CHANGED';
+      continue;
+    }
+    if (isKey && change.keyId) {
+      if (change.keyId === expected.split('/').at(-1)) return 'RECOVERY_DEPENDENCY_UNKNOWN';
+      continue;
+    }
+    if (!isKey && change.name) {
+      if (change.name === expected.split(':').at(-1)) return 'RECOVERY_DEPENDENCY_UNKNOWN';
+      continue;
+    }
+    unknown = true;
+  }
+  return unknown ? 'RECOVERY_DEPENDENCY_UNKNOWN' : null;
+}
+
+function checkEntry(entry, dependencies, policy, now) {
+  const backup = Date.parse(entry.backupCreatedAt);
+  const drill = Date.parse(entry.restoreCompletedAt);
+  const expiry = Date.parse(entry.backupExpiresAt);
+  const codes = [];
+  if (backup > drill || backup >= expiry || drill >= expiry || backup > now || drill > now) {
+    codes.push('RECOVERY_CLOCK_INVALID');
+  }
+  if (expiry <= now) codes.push('RECOVERY_POINT_EXPIRED');
+  if (now - backup > HOUR * policy.maxBackupAgeHours) codes.push('BACKUP_STALE');
+  if (now - drill > HOUR * policy.maxRestoreAgeHours) codes.push('RESTORE_STALE');
+  if (entry.restoreStatus !== 'COMPLETED') codes.push('RESTORE_NOT_COMPLETED');
+  if (entry.validationStatus !== 'SUCCESSFUL' || !entry.checks.length || entry.checks.some(check => !check.passed)) {
+    codes.push('VALIDATION_NOT_SUCCESSFUL');
+  }
+  const [, partition, , , sourceAccount] = entry.databaseArn.split(':');
+  const [, vaultPartition, , vaultRegion, vaultAccount] = entry.vaultArn.split(':');
+  const independent = vaultPartition === partition && vaultAccount !== sourceAccount &&
+    [entry.keyArn, entry.recoveryPointArn].every(arn => {
+      const [, candidatePartition, , region, account] = arn.split(':');
+      return candidatePartition === partition && region === vaultRegion && account === vaultAccount;
+    });
+  if (entry.copyStatus !== 'INDEPENDENT' || !independent) codes.push('COPY_NOT_INDEPENDENT');
+  const dependency = dependencyFinding(dependencies, entry);
+  if (dependency) codes.push(dependency);
+  return codes;
+}
+
+export function reviewPlan({
+  planBytes, evidence, publicKey, demo = false, now = new Date(),
+  maxBackupAgeHours = 24, maxRestoreAgeHours = 168, expectedPlanDigest,
+}) {
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime()) ||
+      ![maxBackupAgeHours, maxRestoreAgeHours].every(age => Number.isFinite(age) && age > 0)) {
+    throw new Error('Invalid review clock or freshness policy.');
+  }
+  if (expectedPlanDigest !== undefined && !/^[a-f0-9]{64}$/u.test(expectedPlanDigest)) {
+    throw new Error('Invalid expected plan fingerprint.');
+  }
+  const policy = { maxBackupAgeHours, maxRestoreAgeHours };
+  const report = {
+    schemaVersion: 1, mode: demo ? 'demo' : 'signed', decision: 'block',
+    planDigest: sha256(planBytes), evaluatedAt: now.toISOString(),
+    policy, findings: [], targets: [], evidence: [],
+  };
+  const planChanged = expectedPlanDigest !== undefined && report.planDigest !== expectedPlanDigest;
+  if (planChanged) report.findings.push(finding('PLAN_CHANGED'));
+  let document;
+  try {
+    document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
+      typeof planBytes === 'string' ? Buffer.from(planBytes) : planBytes,
+    ));
+  } catch {
+    report.findings.push(finding('INVALID_PLAN'));
+    return report;
+  }
+  const plan = inspectPlan(document);
+  report.targets = plan.targets;
+  for (const issue of plan.issues) report.findings.push(finding(issue.code, issue.address));
+  if (!plan.targets.length) {
+    if (!plan.issues.length && !planChanged) {
+      report.decision = 'out_of_scope';
+      report.findings.push(finding('NO_DATABASE_RETIREMENT'));
+    }
+    return report;
+  }
+  if (!evidence || (!demo && !publicKey)) {
+    report.findings.push(finding('EVIDENCE_REQUIRED'));
+    return report;
+  }
+  let payload;
+  try {
+    payload = demo ? parseEvidencePayload(evidence) : verifyEvidence(evidence, publicKey);
+  } catch (error) {
+    report.findings.push(finding(error.code ?? 'EVIDENCE_SCHEMA'));
+    return report;
+  }
+  report.evidenceDigest = demo ? sha256(JSON.stringify(evidence)) : sha256(
+    JSON.stringify({ payload: evidence.payload, signature: evidence.signature }),
+  );
+  let blocked = plan.issues.length > 0 || planChanged;
+  for (const target of plan.targets) {
+    const candidates = payload.entries.filter(entry => entry.databaseArn === target.arn);
+    const exact = candidates.filter(entry => entry.resourceId === target.resourceId);
+    if (!exact.length) {
+      report.findings.push(finding(candidates.length ? 'IDENTITY_MISMATCH' : 'NO_RECOVERY_POINT', target.address));
+      blocked = true;
+      continue;
+    }
+    const ranked = exact.map(entry => ({
+      entry, codes: checkEntry(entry, plan.dependencyChanges, policy, now.getTime()),
+    })).sort((a, b) => a.codes.length - b.codes.length ||
+      Date.parse(b.entry.backupCreatedAt) - Date.parse(a.entry.backupCreatedAt) ||
+      Date.parse(b.entry.restoreCompletedAt) - Date.parse(a.entry.restoreCompletedAt));
+    const { entry, codes } = ranked[0];
+    const { resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks } = entry;
+    report.evidence.push({ address: target.address, resourceId, recoveryPointArn, backupCreatedAt, restoreCompletedAt, backupExpiresAt, vaultArn, keyArn, checks });
+    if (codes.length) blocked = true;
+    for (const code of codes.length ? codes : ['RECOVERY_VERIFIED']) report.findings.push(finding(code, target.address));
+  }
+  if (!blocked) report.decision = 'pass';
+  report.reviewDigest = sha256(JSON.stringify({
+    planDigest: report.planDigest, evidenceDigest: report.evidenceDigest, policy, mode: report.mode,
+    evaluatedAt: report.evaluatedAt, decision: report.decision, findings: report.findings, expectedPlanDigest,
+  }));
+  return report;
+}

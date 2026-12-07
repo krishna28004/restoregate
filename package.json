@@ -1,0 +1,11 @@
+{
+  "name": "restoregate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Review Terraform RDS changes against restore evidence and recovery dependencies.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "restoregate": "./src/cli.mjs" },
+  "scripts": { "test": "node --test", "demo": "node demo/server.mjs", "build": "node scripts/build.mjs" },
+  "license": "MIT"
+}

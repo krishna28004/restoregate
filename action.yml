@@ -1,0 +1,38 @@
+name: RestoreGate
+description: Review Terraform plans against trusted RDS restore evidence
+inputs:
+  plan:
+    description: Path to terraform show -json output from a trusted plan job
+    required: true
+  evidence:
+    description: Path to signed evidence from the trusted verifier
+    required: false
+    default: ''
+  trust-key:
+    description: Path to the trusted Ed25519 public key
+    required: false
+    default: ''
+  max-backup-hours:
+    description: Maximum age of the recovery point, in hours
+    required: false
+    default: '24'
+  max-restore-hours:
+    description: Maximum age of the successful restore drill, in hours
+    required: false
+    default: '168'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        EVIDENCE: ${{ inputs.evidence }}
+        TRUST_KEY: ${{ inputs.trust-key }}
+        BACKUP_HOURS: ${{ inputs.max-backup-hours }}
+        RESTORE_HOURS: ${{ inputs.max-restore-hours }}
+      run: |
+        args=(check --plan "$PLAN" --max-backup-hours "$BACKUP_HOURS" --max-restore-hours "$RESTORE_HOURS")
+        if [[ -n "$EVIDENCE" || -n "$TRUST_KEY" ]]; then
+          args+=(--evidence "$EVIDENCE" --trust-key "$TRUST_KEY")
+        fi
+        node "$GITHUB_ACTION_PATH/src/cli.mjs" "${args[@]}"

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.pem
+*.tfplan
+*.tfstate*
+*.plan.json
+*.local.json
+.terraform/
