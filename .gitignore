@@ -13,3 +13,6 @@ coverage/
 *.signed.json
 *.report.json
 .terraform.tfstate.lock.info
+
+desktop/**/bin/
+desktop/**/obj/
