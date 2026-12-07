@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a reproducible RestoreGate problem using synthetic inputs
+body:
+  - type: input
+    id: version
+    attributes:
+      label: RestoreGate version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Include the command or workflow, the expected result, and the actual result. Use synthetic plans and evidence only.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: Node version, operating system, Terraform version, or GitHub runner
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Public report
+      options:
+        - label: I removed credentials, real plans, and private recovery evidence from this report.
+          required: true

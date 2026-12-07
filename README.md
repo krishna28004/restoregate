@@ -1,62 +1,70 @@
 # RestoreGate
 
-RestoreGate reviews a Terraform plan that removes or replaces an AWS RDS PostgreSQL instance. It checks whether signed evidence covers that exact database, whether the recovery point was restored and validated, and whether the plan also changes a known recovery dependency.
+[![CI](https://github.com/krishna28004/restoregate/actions/workflows/ci.yml/badge.svg)](https://github.com/krishna28004/restoregate/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/krishna28004/restoregate?include_prereleases)](https://github.com/krishna28004/restoregate/releases)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Try it locally with Node.js 22 or newer.** No package install, AWS account, or model API is needed for the demo.
+RestoreGate reviews Terraform plans that delete or replace an AWS RDS PostgreSQL instance. It matches the exact database to signed restore evidence and checks whether the same change modifies its recovery point, vault, or encryption key.
+
+## Try the viewer
+
+With Node.js 22 or newer, run the following from the repository folder.
 
 ```sh
 npm run demo
 ```
 
-Open [localhost:4175](http://127.0.0.1:4175). The built-in scenarios use synthetic evidence. Try **AWS evidence expired** to see why a past restore does not replace a fresh AWS observation. In **Recovery key removed**, a previously healthy restore is blocked because the same plan changes the KMS key.
-
-To inspect one of your own checks, export it with `--format json` and choose **Open report**. The viewer reads the file locally and displays the recorded outcome, evaluation time, and recovery path. It accepts RestoreGate report JSON up to 2 MB. Keep raw Terraform plans and evidence envelopes out of the viewer.
+Open [localhost:4175](http://127.0.0.1:4175) and select **Recovery key removed**. The sample restore passed, but the plan touches the key that recovery needs. To inspect a real check, choose **Open report** and select an exported RestoreGate JSON report up to 2 MB. The viewer keeps the selected report in memory and displays its recorded result.
 
 ## Review a plan
 
-Generate the review JSON from the saved plan in a trusted workspace. Keep it out of artifacts and pull request comments, because Terraform can expose sensitive values in plaintext. Use a Terraform version that emits the explicit `complete` flag. [HashiCorp JSON format](https://developer.hashicorp.com/terraform/internals/json-format) · [terraform show](https://developer.hashicorp.com/terraform/cli/commands/show)
+Generate the JSON on a trusted runner from a Terraform saved plan. Use a Terraform version that emits the explicit `complete` flag. Terraform JSON can contain credentials and private resource data. Keep it off public issue threads and artifact uploads. [Terraform JSON format](https://developer.hashicorp.com/terraform/internals/json-format) · [terraform show](https://developer.hashicorp.com/terraform/cli/commands/show)
 
 ```sh
 terraform show -json change.tfplan > review.plan.json
-node src/cli.mjs check --plan review.plan.json --format json > review.local.json
+node src/cli.mjs check --plan review.plan.json --report-file result.report.json
 ```
 
-For a destructive change, the CLI requires an evidence envelope signed by a separately trusted verifier. Point it at a public key that the proposal author cannot replace.
+To pass a destructive review, provide signed evidence and its trusted Ed25519 public key. Add `--require-aws-observation` when you require the evidence to include a cloud observation from the last hour.
 
 ```sh
 node src/cli.mjs check --plan review.plan.json \
   --evidence recovery.signed.json --trust-key verifier.pem \
-  --max-backup-hours 24 --max-restore-hours 168
+  --require-aws-observation --report-file verified.report.json
 ```
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Policy passed or the plan contained no supported destructive database changes. Read `decision` to distinguish these cases. |
-| 1 | The check could not run because its inputs or configuration were invalid. |
-| 2 | The check blocked the plan, or it could not establish coverage for a relevant change. |
+| 0 | The covered change passed, or the plan had no covered destructive database changes. Read `decision` to distinguish the two. |
+| 1 | The command could not run or save its report. Check paths and options, and use a new report filename. |
+| 2 | RestoreGate blocked the plan. The report includes the findings. |
 
-Pass a previously recorded plan SHA-256 through `--expect-plan-digest` to detect changed inputs. A trusted verifier can package its claims with `node scripts/sign-evidence.mjs payload.json verifier-private.pem recovery.signed.json`. Keep that key on the verifier.
+`--report-file` saves either outcome and refuses to overwrite an existing file. `--expect-plan-digest SHA256` detects changed plan JSON bytes. Review fingerprints identify a recorded evaluation and do not authorize Terraform execution.
 
-The repo includes a composite GitHub Action. Pin it to a reviewed commit, set up Node 22+, and pass file paths from a trusted workflow. The workflow should run even when a plan has no relevant changes. Restrict who can modify the workflow, public key, and policy. Keep cloud credentials and the private signing key away from pull request code. [GitHub security guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+### GitHub Actions
+
+Run on a trusted job that controls the saved plan, action version, verifier key, and evidence paths. Restrict who can edit that job and keep AWS credentials and private keys away from pull request code. Start in advisory mode and make the check required after validating coverage on your own repo. [GitHub Actions security](https://docs.github.com/en/actions/reference/security/secure-use)
+
+```yaml
+- uses: krishna28004/restoregate@v0.5.0
+  with:
+    plan: ${{ runner.temp }}/review.plan.json
+    evidence: ${{ runner.temp }}/recovery.signed.json
+    trust-key: ${{ runner.temp }}/verifier.pem
+    require-aws-observation: 'true'
+    report-file: ${{ runner.temp }}/review.report.json
+```
+
+Set up Node 22+ first. Pin the action to the reviewed commit when you enforce the check. The Action writes a step summary and can retain a blocked report on the runner. Export that report only through an access appropriate to the organization, since it includes resource identities.
 
 ## AWS pilot
 
-The read-only collector verifies the live database, cross-account copy, restore test, and destination recovery settings before signing. It uses two AWS CLI profiles and an existing restore testing plan. It can match the copy and restore jobs automatically and run a preflight without a signing key. [AWS pilot setup](docs/aws-pilot.md)
+The read-only collector selects matching copy and restore jobs or accepts a pinned pair. Run its preflight before configuring signing. See the [AWS pilot guide](docs/aws-pilot.md) for the two profiles, restore requirements, and permissions.
 
-## What a decision covers
+## Scope and maintenance
 
-- RestoreGate compares AWS account, region, database ARN, and immutable RDS ID. It uses the object being retired, including either order of Terraform replacement.
-- The signed evidence identifies the recovery point, backup and drill times, expiry, application checks, backup vault, and encryption key. A completed provider restore still needs successful application validation. A signature authenticates the issuer's claim.
-- Dependency inspection is bounded to Terraform changes that touch known RDS snapshots, supported backup vaults and vault settings, and supported KMS keys or key policies. It cannot establish every dependency on AWS. Approved or successful output should be interpreted under that scope and evidence freshness.
-- The CLI only reads files. It does not run Terraform, contact AWS, perform approvals, or authorize execution. Its review fingerprint correlates the exact JSON bytes, evidence, and policy. Deployments should independently validate the saved binary plan they apply.
+- Coverage includes standalone RDS PostgreSQL deletion and replacement, plus recognized changes to its snapshot, backup vault, and KMS key. RestoreGate cannot establish safety for changes outside that scope.
+- Review JSON is derived from a trusted runner’s saved plan. The gate evaluates the evidence signature and policy. The local viewer displays an existing result. Use the CLI for a fresh decision.
+- The AWS collector has simulated API test coverage. Live AWS pilot verification remains open. CI includes a real PostgreSQL dump and restore drill with synthetic data.
 
-See the [master plan](docs/master-plan.md) for the market research, threat model, evidence format, and rollout criteria.
-
-## Development
-
-```sh
-npm test
-npm run build
-```
-
-The static demo builds into `dist/`. The live local server binds to loopback. The optional [PostgreSQL restore drill](docs/master-plan.md#restore-drill) uses a separate disposable database.
+[Architecture and roadmap](docs/master-plan.md) · [Project review](docs/project-review.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

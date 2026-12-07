@@ -9,3 +9,7 @@ coverage/
 *.plan.json
 *.local.json
 .terraform/
+
+*.signed.json
+*.report.json
+.terraform.tfstate.lock.info
