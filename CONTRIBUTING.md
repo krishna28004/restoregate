@@ -24,3 +24,5 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Verify
 ```
 
 The actual Recycle Bin round-trip test is opt-in with `-- --windows-bin`. It creates and removes only a disposable test entry. Keep permanent disk tests on disposable volumes and leave user files out of logs and fixtures.
+
+Use the [backup pilot fixture](docs/backup-pilot.md) to reproduce the first-run backup and restore flow. Keep personal files, real restore receipts, local scheduler configuration and generated test output outside commits. Describe which tests you ran and the evidence they verified.

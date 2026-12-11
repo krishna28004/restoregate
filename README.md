@@ -6,15 +6,19 @@
 [![Release](https://img.shields.io/github/v/release/krishna28004/restoregate)](https://github.com/krishna28004/restoregate/releases)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-RestoreGate is a Windows app for finding deleted files, restoring folder backups, and trying disk recovery when a file is gone from the Recycle Bin.
+RestoreGate is a Windows app for recovering deleted files and checking whether you can restore an exact copy before you clean up a folder. It compares current files with a saved backup, explains which copies are missing or different, and lets you rehearse a restore in a separate folder.
 
 **[Download the Windows x64 installer ZIP](https://github.com/krishna28004/restoregate/releases/latest)** · [Windows user guide](docs/windows-recovery.md) · [Cloud recovery review](docs/cloud-review.md)
+
+The coverage check, restore test, verification receipts and exFAT image recovery are available in development builds. [Try the backup workflow with disposable files](docs/backup-pilot.md).
 
 | If this happened | Use this screen |
 | --- | --- |
 | The file is still in the Recycle Bin | **Recycle Bin** shows your deleted items and saves copies of your selection. |
 | You emptied the bin or used Shift+Delete | **Deleted from disk** prepares a focused scan with Microsoft Windows File Recovery. Use a second drive as the destination. |
+| WinFR fails on an exFAT drive | The 0.7.4 local preview can scan a detached exFAT image through PhotoRec and write candidates to a fresh results folder. |
 | You previously backed up the folder | **PC backups** restores the saved version and checks its contents. Use the same screen to make a backup now. |
+| You're about to clean up a folder | **Check backup** shows exact saved copies and flags shared storage. **Test restore** verifies selected copies and can save a receipt for a later check. |
 | A cloud deployment could break an AWS database’s recovery path | **Cloud review** opens the existing Terraform report viewer and rehearsal. |
 
 ![RestoreGate Windows Recycle Bin view with sample files](docs/windows-preview.png)
@@ -38,4 +42,17 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Verify
 
 The installer ZIP is written to `dist/windows`. Use `npm test` for the cloud suite or `npm run demo` to run the cloud viewer on localhost.
 
-[Reviewed Windows plan](docs/windows-pivot.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+Run `pwsh -NoProfile -File scripts/check-local.ps1 -Mode Regression` or `-Mode Package` from the repository to check a disposable copy. The regression check runs the Node and Windows fixture tests. The package check exercises the isolated Windows installer lifecycle. Run the elevated [disposable-drive recovery lab](docs/windows-recovery-lab.md) separately.
+
+## Repository layout
+
+| Area | Responsibility |
+| --- | --- |
+| [desktop/App](desktop/App) | Windows screens, file selection and operation feedback |
+| [desktop/Core](desktop/Core) | Backup manifests, coverage checks, verified copies and Windows recovery adapters |
+| [desktop/Setup](desktop/Setup) | Versioned per-user installation, repair and uninstall |
+| [desktop/Tests](desktop/Tests) | Disposable Windows filesystem tests |
+| [src](src) and [demo](demo) | Terraform recovery review and the embedded cloud viewer |
+| [scripts](scripts) and [docs](docs) | Build, verification and reproducible validation guides |
+
+[Windows validation](docs/windows-recovery-lab.md) · [Engineering audit](docs/engineering-audit.md) · [Product strategy](docs/recovery-product-strategy.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

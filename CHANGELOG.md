@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Check current files against a selected backup and see which versions have readable, matching copies before cleanup.
+- Guide first-time users through Check backup and Test restore, with a verified file selected and the restore result shown alongside the file list.
+- Show when the current folder and its backup share a Windows volume.
+- Save an optional local verification receipt after a selected-file restore and use it to check the resulting files later.
+- Independently reread restored files before publishing the result. Check cancellation before creating partial output directories.
+- Clear backup selections when switching storage, and make backup actions available as their inputs are supplied.
+- Added the Windows benchmark harness, engineering audit and ranked product strategy.
+- Added uninstall to the Windows setup and tested the extracted package through a complete install and uninstall cycle in an isolated profile.
+- Repair an interrupted uninstall from the same Windows setup package while preserving the files that passed verification.
+- Added a file-type scan for the emptied Recycle Bin and a disposable virtual-drive lab that compares recovered files with their original hashes.
+- Show Windows File Recovery exit errors, including crashes, and check recovered files against a known SHA-256 hash. Document the verified PhotoRec workaround for an exFAT PNG.
+- Recover supported file types from a detached exFAT image through an explicitly selected PhotoRec installation, with the output isolated from the source.
+
 ## 0.7.0
 
 - Added a native Windows recovery app with per-user setup, Recycle Bin copying, checksum-verified folder backups, and guided Windows File Recovery.
