@@ -17,7 +17,7 @@ public sealed record BackupListing(IReadOnlyList<BackupSnapshot> Snapshots, int 
 public static class Backups
 {
     internal const int MaxEntries = 100_000;
-    private const int MaxManifestBytes = 64 * 1024 * 1024;
+    internal const int MaxManifestBytes = 64 * 1024 * 1024;
     private const string ManifestName = "restoregate.json";
 
     public static BackupSnapshot Create(string source, string destination, CancellationToken token = default,

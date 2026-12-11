@@ -185,6 +185,48 @@ try
             File.ReadAllText(Path.Combine(pending, paths[0])) == paths[0] &&
             !File.Exists(Path.Combine(pending, paths[1])), "A failed drill published or wrote an unreadable file.");
     });
+    Test("Restore receipts bind selected copies and independently detect changes", () =>
+    {
+        var source = Folder("receipt-source");
+        var storage = Folder("receipt-storage");
+        var destination = Folder("receipt-output");
+        var paths = new[] { "matching.txt", "changed.txt", "missing.txt", "locked.txt", "unselected.txt" };
+        foreach (var path in paths) File.WriteAllText(Path.Combine(source, path), "original");
+        var snapshot = Backups.Create(source, storage);
+        var selection = BackupCoverage.Check(source, snapshot.Folder).Files
+            .Where(row => row.RelativePath != "unselected.txt").ToArray();
+        var result = BackupCoverage.RestoreSelectionVerified(source, snapshot.Folder, destination, selection);
+        var restored = result.Copy.OutputFolder;
+        var receipt = Path.Combine(destination, "verification.json");
+        result.Receipt.Save(receipt);
+        var json = File.ReadAllText(receipt);
+        Check(result.Receipt.Files.Count == 4 && result.Receipt.Files.All(file => !Path.IsPathRooted(file.Path)) &&
+            !json.Contains("unselected.txt") && !json.Contains("receipt-source") &&
+            !json.Contains("receipt-storage") && !json.Contains("receipt-output"), "Receipt disclosed unrelated data or a host path.");
+        Check(RestoreReceipt.Verify(receipt, restored) == new RestoreReceiptCheck(4, 0, 0, 0),
+            "Receipt failed against a fresh verified restore.");
+        Throws<IOException>(() => result.Receipt.Save(receipt));
+        Check(File.ReadAllText(receipt) == json && Directory.GetFiles(destination).Length == 1,
+            "A refused save changed the receipt or left staging files.");
+
+        File.WriteAllText(Path.Combine(restored, "changed.txt"), "modified");
+        File.Delete(Path.Combine(restored, "missing.txt"));
+        using var held = File.Open(Path.Combine(restored, "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+        Check(RestoreReceipt.Verify(receipt, restored) == new RestoreReceiptCheck(1, 1, 1, 1),
+            "Receipt verification did not distinguish matching, changed, missing and unreadable copies.");
+
+        var invalid = Path.Combine(destination, "invalid.json");
+        var entry = result.Receipt.Files[0];
+        foreach (var files in new BackupFile[][]
+        {
+            [entry with { Path = Path.Combine(source, entry.Path) }],
+            [entry, entry with { Path = entry.Path.ToUpperInvariant() }],
+        })
+        {
+            File.WriteAllText(invalid, JsonSerializer.Serialize(result.Receipt with { Files = files }));
+            Throws<InvalidDataException>(() => RestoreReceipt.Verify(invalid, restored));
+        }
+    });
     Test("A coverage restore test rejects stale and invalid selections and keeps interrupted output pending", () =>
     {
         var source = Folder("stale-drill-source");

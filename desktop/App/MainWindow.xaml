@@ -108,6 +108,7 @@
        <Button x:Name="CheckCoverageButton" Style="{StaticResource Quiet}" Content="Chec_k backup" Click="CheckCoverage" IsEnabled="False"/>
        <Button x:Name="RestoreBackupButton" Style="{StaticResource Quiet}" Content="Restore _whole backup" Click="RestoreBackup" IsEnabled="False"/>
        <Button x:Name="RefreshBackupsButton" Style="{StaticResource Quiet}" Content="Refresh list" Click="RefreshBackups" IsEnabled="False"/>
+       <Button Style="{StaticResource Quiet}" Content="Check restore rece_ipt" Click="CheckRestoreReceipt"/>
       </WrapPanel>
       <TextBlock x:Name="BackupGuide" Style="{StaticResource Body}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
      </StackPanel></Border>
@@ -137,8 +138,12 @@
                   FontSize="13" LineHeight="17" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
        <TextBlock x:Name="CoverageStorageNote" Style="{StaticResource Body}" Margin="0,5,0,0"/>
        <TextBlock x:Name="CoverageSelectionGuide" Style="{StaticResource Body}" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite"/>
-       <Button x:Name="TestRestoreButton" Style="{StaticResource Quiet}" HorizontalAlignment="Left"
-               Content="_Test restore" Click="TestRestoreSelection" IsEnabled="False"/>
+       <WrapPanel>
+        <Button x:Name="TestRestoreButton" Style="{StaticResource Quiet}"
+                Content="_Test restore" Click="TestRestoreSelection" IsEnabled="False"/>
+        <Button x:Name="SaveReceiptButton" Style="{StaticResource Quiet}" Content="Save verification rece_ipt"
+                Visibility="Collapsed" Click="SaveRestoreReceipt"/>
+       </WrapPanel>
        <TextBlock x:Name="CoverageRestoreResult" Style="{StaticResource Body}" Margin="0,5,0,0"
                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>

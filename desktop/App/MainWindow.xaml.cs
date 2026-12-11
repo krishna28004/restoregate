@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private ICollectionView? recycleView;
     private string? sourceFolder, storageFolder, lastOutput;
     private BackupSnapshot? coverageBackup;
+    private VerifiedRestore? verifiedRestore;
     private int coverageMatches;
     private int? unreadableBackups;
     private RecoveryCommand? recovery;
@@ -377,6 +378,8 @@ public partial class MainWindow : Window
         CoverageStorageNote.Text = "";
         CoverageRestoreResult.Text = "";
         CoverageRestoreResult.Visibility = Visibility.Collapsed;
+        verifiedRestore = null;
+        SaveReceiptButton.Visibility = Visibility.Collapsed;
         BackupForm.Visibility = BackupItems.Visibility = Visibility.Visible;
         UpdateBackupActions();
     }
@@ -460,13 +463,18 @@ public partial class MainWindow : Window
         var selected = CoverageItems.SelectedItems.Cast<CoverageFile>().ToArray();
         if (Pick("Choose a separate folder for the test copies", Path.GetDirectoryName(source)) is not { } destination) return;
         CoverageRestoreResult.Visibility = Visibility.Collapsed;
+        verifiedRestore = null;
+        SaveReceiptButton.Visibility = Visibility.Collapsed;
         await Work($"Checking and restoring {selected.Length:N0} selected files…",
-            token => BackupCoverage.RestoreSelection(source, backup.Folder, destination, selected, token), result =>
+            token => BackupCoverage.RestoreSelectionVerified(source, backup.Folder, destination, selected, token), verified =>
             {
+                verifiedRestore = verified;
+                var result = verified.Copy;
                 SetResultFolder(result.OutputFolder);
                 CoverageRestoreResult.Text = result.Files == 1 ? "Last test passed. The restored copy matches the original."
                     : $"Last test passed. All {result.Files:N0} restored copies match the originals.";
                 CoverageRestoreResult.Visibility = Visibility.Visible;
+                SaveReceiptButton.Visibility = Visibility.Visible;
                 SetStatus("Test copies saved.");
             }, failed: error =>
             {
@@ -476,6 +484,43 @@ public partial class MainWindow : Window
             });
         if (CoverageView.Visibility == Visibility.Collapsed)
             CheckCoverageButton.Focus();
+    }
+
+    private async void SaveRestoreReceipt(object sender, RoutedEventArgs args)
+    {
+        if (verifiedRestore is not { } verified) return;
+        var picker = new SaveFileDialog
+        {
+            Title = "Save a restore verification receipt",
+            Filter = "Verification receipt (*.json)|*.json",
+            FileName = "RestoreGate-verification.json",
+            InitialDirectory = verified.Copy.OutputFolder,
+            OverwritePrompt = false,
+        };
+        if (picker.ShowDialog(this) != true) return;
+        var path = picker.FileName;
+        await Work("Saving the verification receipt…", token =>
+        {
+            verified.Receipt.Save(path, token);
+            return path;
+        }, _ => SetStatus("Verification receipt saved."));
+        SetResultFolder(verified.Copy.OutputFolder);
+    }
+
+    private async void CheckRestoreReceipt(object sender, RoutedEventArgs args)
+    {
+        var picker = new OpenFileDialog
+        {
+            Title = "Choose a restore verification receipt",
+            Filter = "Verification receipt (*.json)|*.json",
+        };
+        if (picker.ShowDialog(this) != true ||
+            Pick("Choose the folder containing the restored copies", Path.GetDirectoryName(picker.FileName)) is not { } folder)
+            return;
+        var path = picker.FileName;
+        await Work("Checking the files listed in the receipt…", token => RestoreReceipt.Verify(path, folder, token),
+            result => SetStatus($"Receipt check · {result.Matched:N0} match, {result.Changed:N0} changed, " +
+                $"{result.Missing:N0} missing, {result.Unreadable:N0} unreadable."));
     }
 
     private async void CreateBackup(object sender, RoutedEventArgs args)

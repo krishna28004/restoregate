@@ -68,6 +68,10 @@ public static class BackupCoverage
     }
 
     public static CopyResult RestoreSelection(string source, string snapshot, string destination,
+        IReadOnlyList<CoverageFile> selection, CancellationToken token = default, IProgress<int>? progress = null) =>
+        RestoreSelectionVerified(source, snapshot, destination, selection, token, progress).Copy;
+
+    public static VerifiedRestore RestoreSelectionVerified(string source, string snapshot, string destination,
         IReadOnlyList<CoverageFile> selection, CancellationToken token = default, IProgress<int>? progress = null)
     {
         token.ThrowIfCancellationRequested();
@@ -105,7 +109,8 @@ public static class BackupCoverage
             files.Add(entry);
         }
 
-        return Backups.RestoreFiles(backup.Folder, target, [], files, token, progress);
+        var copy = Backups.RestoreFiles(backup.Folder, target, [], files, token, progress);
+        return new(copy, new(RestoreReceipt.CurrentVersion, DateTimeOffset.UtcNow, files.AsReadOnly()));
     }
 
     private static Dictionary<string, BackupFile> IndexFiles(BackupSnapshot backup, string data) =>
