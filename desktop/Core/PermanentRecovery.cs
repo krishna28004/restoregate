@@ -1,6 +1,5 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
+using System.Security.Principal;
 
 namespace RestoreGate.Core;
 
@@ -23,6 +22,8 @@ public sealed record LocalDrive(string Letter, string Format, string Label)
     public string DisplayName => string.IsNullOrWhiteSpace(Label)
         ? $"{Letter}  ·  {Format}" : $"{Letter}  ·  {Label}  ·  {Format}";
 }
+
+public sealed record RecoveredFileCheck(string Name, long Bytes, string Sha256, bool Matches);
 
 public static class PermanentRecovery
 {
@@ -71,6 +72,16 @@ public static class PermanentRecovery
         return new(from, to, mode, expression);
     }
 
+    public static string EmptiedBinFilter(string fileType)
+    {
+        var extension = Path.GetExtension(fileType.Trim());
+        if (extension.Length is < 2 or > 17 || !extension[1..].All(char.IsAsciiLetterOrDigit))
+            throw new ArgumentException("Enter a file type such as *.pdf for an emptied Recycle Bin scan.");
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User?.Value ?? throw new InvalidOperationException("Windows account details are unavailable.");
+        return $@"\$Recycle.Bin\{sid}\$R*{extension}";
+    }
+
     public static void CheckDrives(RecoveryCommand command)
     {
         var drives = Drives();
@@ -79,15 +90,15 @@ public static class PermanentRecovery
             throw new InvalidOperationException("Both selected local drives must be connected.");
         if (command.Mode == ScanMode.Regular && !source.Format.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Use Extensive mode for a source drive that is not NTFS.");
-        var fromVolume = Volume(command.Source);
-        var toVolume = Volume(command.Destination);
+        var fromVolume = WindowsVolumes.ForMountPoint(command.Source + @"\");
+        var toVolume = WindowsVolumes.ForMountPoint(command.Destination + @"\");
         if (fromVolume is null || toVolume is null)
             throw new InvalidOperationException("Windows could not confirm both storage volumes. Select a different destination drive.");
         if (string.Equals(fromVolume, toVolume, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Both letters point to the same volume. Use another drive.");
     }
 
-    public static void Start(RecoveryCommand command)
+    public static Process Start(RecoveryCommand command)
     {
         CheckDrives(command);
         if (!IsInstalled) throw new InvalidOperationException("Install Windows File Recovery from the Microsoft Store first.");
@@ -98,17 +109,27 @@ public static class PermanentRecovery
             WorkingDirectory = command.Destination + @"\",
         };
         foreach (var argument in command.Arguments) launch.ArgumentList.Add(argument);
-        using var process = Process.Start(launch);
+        return Process.Start(launch) ?? throw new InvalidOperationException("Windows did not return a recovery process.");
     }
 
-    private static string? Volume(string drive)
+    public static RecoveredFileCheck VerifyFile(string path, string expectedSha256, CancellationToken token = default)
     {
-        var result = new StringBuilder(128);
-        return GetVolumeNameForVolumeMountPoint(drive + @"\", result, (uint)result.Capacity)
-            ? result.ToString() : null;
+        var expected = expectedSha256.Trim();
+        if (expected.Length != 64 || !expected.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("Enter the original file's 64-character SHA-256 hash.");
+        var local = SafePaths.Local(path);
+        var (bytes, hash) = SafePaths.Fingerprint(local, token);
+        return new(Path.GetFileName(local), bytes, hash, hash.Equals(expected, StringComparison.OrdinalIgnoreCase));
     }
 
-    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetVolumeNameForVolumeMountPoint(string root, StringBuilder volume, uint capacity);
+    public static string DescribeExit(int exitCode)
+    {
+        var code = unchecked((uint)exitCode);
+        return code switch
+        {
+            0 => "Windows File Recovery exited. Verify the contents of any recovered files.",
+            0xC0000005 or 0xC0000094 => $"Windows File Recovery crashed (0x{code:X8}). Check its output before retrying.",
+            _ => $"Windows File Recovery exited with error 0x{code:X8}. Check its output before retrying.",
+        };
+    }
 }

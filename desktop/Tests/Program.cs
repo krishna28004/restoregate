@@ -104,6 +104,166 @@ try
         Check(Directory.EnumerateDirectories(destination).All(path => path.EndsWith(".pending")),
             "A corrupt recovery was published.");
     });
+    Test("Pre-cancelled backup, restore and Recycle Bin copy leave destinations empty", () =>
+    {
+        var source = Folder("cancel-source");
+        var storage = Folder("cancel-storage");
+        var output = Folder("cancel-output");
+        File.WriteAllText(Path.Combine(source, "file.txt"), "delete me");
+        var snapshot = Backups.Create(source, storage);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var token = cancellation.Token;
+        Throws<OperationCanceledException>(() => Backups.Create(source, storage, token));
+        Throws<OperationCanceledException>(() => Backups.Restore(snapshot.Folder, output, token));
+        Throws<OperationCanceledException>(() => RecycleBin.Restore(
+            [new(@"C:\Example\file.txt", 9, DateTimeOffset.Now, false, source)], output, token));
+        Throws<OperationCanceledException>(() => BackupCoverage.Check(source, snapshot.Folder, token));
+        Check(Directory.GetFileSystemEntries(storage).Length == 1, "Cancelled backup wrote to storage.");
+        Check(Directory.GetFileSystemEntries(output).Length == 0, "Cancelled recovery wrote to its destination.");
+    });
+    Test("Backup coverage distinguishes matches, same-size edits, missing copies, and unreadable data", () =>
+    {
+        var source = Folder("coverage-source");
+        var storage = Folder("coverage-storage");
+        var originals = new[] { "match.txt", "changed.txt", "damaged.txt", "missing.txt", "locked.txt" };
+        foreach (var name in originals) File.WriteAllText(Path.Combine(source, name), "original");
+        var snapshot = Backups.Create(source, storage);
+        var data = Path.Combine(snapshot.Folder, "data");
+        File.WriteAllText(Path.Combine(source, "changed.txt"), "modified");
+        File.WriteAllText(Path.Combine(source, "new.txt"), "new file");
+        File.WriteAllText(Path.Combine(data, "damaged.txt"), "modified");
+        File.Delete(Path.Combine(data, "missing.txt"));
+        using var locked = File.Open(Path.Combine(source, "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+        var report = BackupCoverage.Check(source, snapshot.Folder);
+        var statuses = report.Files.ToDictionary(file => file.RelativePath, file => file.Status);
+        Check(report.Files.Count == 6 && report.Matched == 1 && report.SkippedLinks == 0, "Incorrect coverage totals.");
+        var drive = new DriveInfo(source);
+        if (drive.DriveType is (DriveType.Fixed or DriveType.Removable) && drive.DriveFormat == "NTFS")
+            Check(report.VolumeRelationship == BackupVolumeRelationship.SameVolume, "Expected a shared Windows volume.");
+        Check(statuses["match.txt"] == CoverageStatus.Match && statuses["changed.txt"] == CoverageStatus.DifferentVersion &&
+            statuses["new.txt"] == CoverageStatus.NoCopy && statuses["damaged.txt"] == CoverageStatus.BackupUnreadable &&
+            statuses["missing.txt"] == CoverageStatus.BackupUnreadable &&
+            statuses["locked.txt"] == CoverageStatus.CandidateUnreadable, "Incorrect per-file coverage.");
+        Check(Directory.GetFileSystemEntries(storage).Length == 1 && !File.Exists(Path.Combine(data, "new.txt")),
+            "Coverage wrote to backup storage.");
+        Throws<ArgumentException>(() => BackupCoverage.Check(data, snapshot.Folder));
+    });
+    Test("A coverage restore test publishes only selected files with verified bytes", () =>
+    {
+        var source = Folder("drill-source");
+        var storage = Folder("drill-storage");
+        var destination = Folder("drill-output");
+        var paths = new[] { @"nested\selected.txt", "also-selected.txt", "unselected.txt" };
+        Directory.CreateDirectory(Path.Combine(source, "nested"));
+        foreach (var relative in paths) File.WriteAllText(Path.Combine(source, relative), relative);
+        var snapshot = Backups.Create(source, storage);
+        var report = BackupCoverage.Check(source, snapshot.Folder);
+        var rows = report.Files.ToDictionary(file => file.RelativePath);
+        var selected = paths.Take(2).Select(path => rows[path]).ToArray();
+        File.Delete(Path.Combine(snapshot.Folder, "data", paths[2]));
+        File.WriteAllText(Path.Combine(destination, "sentinel.txt"), "keep");
+
+        var result = BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, selected);
+        Check(result.Files == 2 && Directory.GetFiles(result.OutputFolder, "*", System.IO.SearchOption.AllDirectories).Length == 2 &&
+            selected.All(row => File.ReadAllText(Path.Combine(result.OutputFolder, row.RelativePath)) == row.RelativePath),
+            "Restore test did not publish exactly the selected bytes.");
+        Check(File.ReadAllText(Path.Combine(destination, "sentinel.txt")) == "keep" &&
+            paths.All(path => File.ReadAllText(Path.Combine(source, path)) == path), "Restore test changed existing files.");
+        var failed = Folder("drill-failed-output");
+        var secondSaved = Path.Combine(snapshot.Folder, "data", paths[1]);
+        FileStream? locked = null;
+        try
+        {
+            Throws<IOException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, failed, selected,
+                progress: new CallbackProgress(_ => locked = File.Open(secondSaved,
+                    FileMode.Open, FileAccess.Read, FileShare.None))));
+        }
+        finally { locked?.Dispose(); }
+        var pending = Directory.GetDirectories(failed).Single();
+        Check(pending.EndsWith(".pending", StringComparison.Ordinal) &&
+            File.ReadAllText(Path.Combine(pending, paths[0])) == paths[0] &&
+            !File.Exists(Path.Combine(pending, paths[1])), "A failed drill published or wrote an unreadable file.");
+    });
+    Test("A coverage restore test rejects stale and invalid selections and keeps interrupted output pending", () =>
+    {
+        var source = Folder("stale-drill-source");
+        var storage = Folder("stale-drill-storage");
+        var destination = Folder("stale-drill-output");
+        var current = Path.Combine(source, "selected.txt");
+        File.WriteAllText(current, "original");
+        var snapshot = Backups.Create(source, storage);
+        var saved = Path.Combine(snapshot.Folder, "data", "selected.txt");
+        var manifestPath = Path.Combine(snapshot.Folder, "restoregate.json");
+        var row = BackupCoverage.Check(source, snapshot.Folder).Files.Single();
+        Throws<ArgumentException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, []));
+        Throws<ArgumentException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, [row, row]));
+        Throws<ArgumentException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, source, [row]));
+        Throws<ArgumentException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination,
+            [new(row.RelativePath, CoverageStatus.NoCopy)]));
+
+        File.WriteAllText(current, "modified");
+        Throws<InvalidDataException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, [row]));
+        File.Copy(current, saved, overwrite: true);
+        var replacementHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(saved)));
+        var replacement = snapshot.Manifest.Files.Single() with { Sha256 = replacementHash };
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(snapshot.Manifest with { Files = [replacement] }));
+        Throws<InvalidDataException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, [row]));
+
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(snapshot.Manifest));
+        File.WriteAllText(current, "original");
+        File.Delete(saved);
+        Throws<InvalidDataException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination, [row]));
+        Check(Directory.GetFileSystemEntries(destination).Length == 0, "Invalid drill created output.");
+
+        File.WriteAllText(saved, "original");
+        using var cancellation = new CancellationTokenSource();
+        Throws<OperationCanceledException>(() => BackupCoverage.RestoreSelection(source, snapshot.Folder, destination,
+            [row], cancellation.Token, new CallbackProgress(_ => cancellation.Cancel())));
+        Check(Directory.GetDirectories(destination).Single().EndsWith(".pending", StringComparison.Ordinal),
+            "Cancelled drill published a completed restore.");
+    });
+    if (new DriveInfo(fixture).DriveFormat is "NTFS" or "ReFS")
+    {
+        Test("Backup coverage excludes named data streams from verified matches", () =>
+        {
+            var source = Folder("streams-source");
+            var storage = Folder("streams-storage");
+            string[] names = ["clean.txt", "candidate-only.txt", "saved-only.txt", "different-stream.txt"];
+            foreach (var name in names) File.WriteAllText(Path.Combine(source, name), "same primary bytes");
+            var snapshot = Backups.Create(source, storage);
+            var data = Path.Combine(snapshot.Folder, "data");
+
+            const string stream = ":restoregate-test:$DATA";
+            File.WriteAllText(Path.Combine(source, "candidate-only.txt") + stream, "");
+            File.WriteAllText(Path.Combine(data, "saved-only.txt") + stream, "stored");
+            File.WriteAllText(Path.Combine(source, "different-stream.txt") + stream, "current");
+            File.WriteAllText(Path.Combine(data, "different-stream.txt") + stream, "stored");
+
+            var report = BackupCoverage.Check(source, snapshot.Folder);
+            var statuses = report.Files.ToDictionary(file => file.RelativePath, file => file.Status);
+            Check(report.Files.Count == names.Length && report.Matched == 1 &&
+                statuses["clean.txt"] == CoverageStatus.Match &&
+                names.Skip(1).All(name => statuses[name] == CoverageStatus.NamedStreamsUnverified),
+                "A file with named stream data was counted as a verified match.");
+        });
+    }
+    else
+    {
+        Console.WriteLine("SKIP named stream fixture: the temporary drive is neither NTFS nor ReFS.");
+    }
+    Test("A backup cancelled during copying never publishes a completed snapshot", () =>
+    {
+        var source = Folder("interrupt-source");
+        var storage = Folder("interrupt-storage");
+        File.WriteAllText(Path.Combine(source, "first.txt"), "sample");
+        using var cancellation = new CancellationTokenSource();
+        Throws<OperationCanceledException>(() => Backups.Create(source, storage, cancellation.Token,
+            new CallbackProgress(_ => cancellation.Cancel())));
+        Check(Backups.List(storage).Snapshots.Count == 0, "An interrupted backup appeared in the completed list.");
+        Check(Directory.GetDirectories(storage).Single().EndsWith(".pending", StringComparison.Ordinal),
+            "Interrupted work was not isolated.");
+    });
     Test("Backup rejects overlap and traversal from a modified manifest", () =>
     {
         var source = Folder("traversal-source");
@@ -120,6 +280,62 @@ try
         Check(Backups.List(storage).Unreadable == 1, "Invalid manifest was not reported.");
         Check(!Directory.EnumerateFileSystemEntries(output).Any(), "Unsafe manifest wrote a result.");
     });
+    Test("An unpublished backup with a complete manifest cannot be opened, restored, or checked", () =>
+    {
+        var source = Folder("pending-source");
+        var storage = Folder("pending-storage");
+        var output = Folder("pending-output");
+        File.WriteAllText(Path.Combine(source, "note.txt"), "original");
+        var snapshot = Backups.Create(source, storage);
+        var pending = snapshot.Folder + ".PeNdInG";
+        Directory.Move(snapshot.Folder, pending);
+        Check(File.Exists(Path.Combine(pending, "restoregate.json")), "The fixture must contain a complete manifest.");
+        Throws<InvalidDataException>(() => Backups.Open(pending + Path.DirectorySeparatorChar));
+        Throws<InvalidDataException>(() => Backups.Restore(pending, output));
+        Throws<InvalidDataException>(() => BackupCoverage.Check(source, pending));
+        var listing = Backups.List(storage);
+        Check(listing.Snapshots.Count == 0 && listing.Unreadable == 0, "An unpublished backup was included in the listing.");
+        Check(!Directory.EnumerateFileSystemEntries(output).Any(), "An unpublished backup wrote restore output.");
+    });
+    Test("Backup manifests reject a file used as a parent before creating restore output", () =>
+    {
+        var source = Folder("parent-conflict-source");
+        var storage = Folder("parent-conflict-storage");
+        var output = Folder("parent-conflict-output");
+        var childDirectory = Directory.CreateDirectory(Path.Combine(source, "nested")).FullName;
+        Directory.CreateDirectory(Path.Combine(source, "empty"));
+        File.WriteAllText(Path.Combine(childDirectory, "note.txt"), "original");
+        var snapshot = Backups.Create(source, storage);
+        var manifestPath = Path.Combine(snapshot.Folder, "restoregate.json");
+        var originalFile = snapshot.Manifest.Files.Single();
+        var parentFile = originalFile with { Path = "NESTED" };
+        var distinctChild = originalFile with { Path = "nested/deeper\\note.txt" };
+        var similarSibling = originalFile with { Path = "nested-archive.txt" };
+
+        void Reject(BackupManifest manifest)
+        {
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest));
+            Throws<InvalidDataException>(() => Backups.Open(snapshot.Folder));
+            Throws<InvalidDataException>(() => Backups.Restore(snapshot.Folder, output));
+            var listing = Backups.List(storage);
+            Check(listing.Snapshots.Count == 0 && listing.Unreadable == 1, "A conflicting manifest was listed as readable.");
+            Check(!Directory.EnumerateFileSystemEntries(output).Any(), "A conflicting manifest wrote restore output.");
+        }
+
+        Reject(snapshot.Manifest with { Directories = [], Files = [parentFile, distinctChild] });
+        Reject(snapshot.Manifest with { Directories = [], Files = [distinctChild, parentFile, similarSibling] });
+        Reject(snapshot.Manifest with { Directories = ["nested/deeper/empty"], Files = [parentFile] });
+
+        File.WriteAllText(manifestPath,
+            JsonSerializer.Serialize(snapshot.Manifest with { Directories = [], Files = [parentFile, similarSibling] }));
+        Check(Backups.Open(snapshot.Folder).ItemCount == 2, "A shared filename prefix was treated as a parent directory.");
+
+        var implicitParent = snapshot.Manifest with { Directories = ["empty"] };
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(implicitParent));
+        var restored = Backups.Restore(snapshot.Folder, output);
+        Check(File.ReadAllText(Path.Combine(restored.OutputFolder, originalFile.Path)) == "original" &&
+            Directory.Exists(Path.Combine(restored.OutputFolder, "empty")), "A valid v1 tree did not restore.");
+    });
     Test("WinFR command keeps filters separate and rejects unsafe selections", () =>
     {
         var command = PermanentRecovery.Build("c:", "E:", ScanMode.Extensive, @"\Users\O'Brien\*.pdf");
@@ -130,6 +346,55 @@ try
         Throws<ArgumentException>(() => PermanentRecovery.Build("C:", "E:", ScanMode.Regular, ""));
         Throws<ArgumentException>(() => PermanentRecovery.Build("C:", "E:", ScanMode.Regular, @"..\protected"));
         Throws<ArgumentException>(() => PermanentRecovery.Build("C:", "E:", ScanMode.Regular, "a\nfile"));
+    });
+    Test("The emptied-bin filter targets the current account's recycled payload and chosen extension", () =>
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var filter = PermanentRecovery.EmptiedBinFilter("*.pdf");
+        Check(filter == $@"\$Recycle.Bin\{identity.User!.Value}\$R*.pdf", "Unexpected Recycle Bin recovery filter.");
+        var command = PermanentRecovery.Build("C:", "E:", ScanMode.Regular, filter);
+        Check(command.Arguments[^1] == filter && command.PowerShellCommand.EndsWith("'" + filter + "'", StringComparison.Ordinal),
+            "The filter changed during command construction.");
+        Throws<ArgumentException>(() => PermanentRecovery.EmptiedBinFilter("*.*"));
+        Throws<ArgumentException>(() => PermanentRecovery.EmptiedBinFilter("no-extension"));
+    });
+    Test("Recovered-file verification rejects replacement bytes under a matching name and size", () =>
+    {
+        var path = Path.Combine(Folder("winfr-output"), "document.txt");
+        var original = Encoding.UTF8.GetBytes("original");
+        var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original));
+        File.WriteAllBytes(path, original);
+        var exact = PermanentRecovery.VerifyFile(path, expected.ToLowerInvariant());
+        Check(exact.Matches && exact.Sha256 == expected && exact.Bytes == original.Length,
+            "The original file did not verify.");
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes("replaced"));
+        var overwritten = PermanentRecovery.VerifyFile(path, expected);
+        Check(!overwritten.Matches && overwritten.Name == exact.Name && overwritten.Bytes == exact.Bytes,
+            "The overwritten file passed based on its name or size.");
+        Throws<ArgumentException>(() => PermanentRecovery.VerifyFile(path, "invalid"));
+        Check(PermanentRecovery.DescribeExit(unchecked((int)0xC0000005)).Contains("0xC0000005"),
+            "WinFR's native exit code was lost.");
+        Check(PermanentRecovery.DescribeExit(0).Contains("Verify the contents"),
+            "A normal exit was presented as successful file recovery.");
+    });
+
+    Test("Image recovery rejects invalid containers before invoking PhotoRec or creating output", () =>
+    {
+        var input = Folder("image-recovery-input");
+        var output = Folder("image-recovery-output");
+        var tool = Path.Combine(input, "photorec_win.exe");
+        File.WriteAllText(tool, "This fixture must never be started.");
+        var image = Path.Combine(input, "image.vhd");
+        File.WriteAllBytes(image, new byte[4096]);
+        Throws<InvalidDataException>(() => ImageRecovery.Recover(tool, image, output, ImageFileType.Png).GetAwaiter().GetResult());
+        File.WriteAllBytes(Path.Combine(input, "image.img"), new byte[512]);
+        Throws<InvalidDataException>(() => ImageRecovery.Recover(tool, Path.Combine(input, "image.img"), output, ImageFileType.Png)
+            .GetAwaiter().GetResult());
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Throws<OperationCanceledException>(() => ImageRecovery.Recover(tool, image, output, ImageFileType.Png, cancelled.Token)
+            .GetAwaiter().GetResult());
+        Check(!Directory.EnumerateFileSystemEntries(output).Any(), "A rejected image wrote output.");
     });
 
     if (args.Contains("--windows-bin", StringComparer.Ordinal))
@@ -171,4 +436,9 @@ finally
     if (string.Equals(Path.TrimEndingDirectorySeparator(parent), Path.GetDirectoryName(exact), StringComparison.OrdinalIgnoreCase)
         && Path.GetFileName(exact).StartsWith("restoregate-tests-", StringComparison.Ordinal))
         Directory.Delete(exact, recursive: true);
+}
+
+sealed class CallbackProgress(Action<int> report) : IProgress<int>
+{
+    public void Report(int value) => report(value);
 }

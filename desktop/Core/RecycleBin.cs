@@ -118,11 +118,13 @@ public static class RecycleBin
 
     public static CopyResult Restore(IReadOnlyCollection<DeletedItem> items, string destination, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (items.Count == 0) throw new ArgumentException("Select at least one item.");
         var destinationFolder = SafePaths.Folder(destination);
         if (destinationFolder.Split(Path.DirectorySeparatorChar).Contains("$Recycle.Bin", StringComparer.OrdinalIgnoreCase) ||
             items.Any(item => item.IsDirectory && SafePaths.Under(SafePaths.Local(item.ContentPath), destinationFolder)))
             throw new ArgumentException("Choose a recovery folder outside the Recycle Bin and the files being copied.");
+        token.ThrowIfCancellationRequested();
         var output = SafePaths.NewOutput(destinationFolder, "Recovered");
         int count = 0, index = 0, links = 0;
         foreach (var item in items)

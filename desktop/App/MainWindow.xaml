@@ -42,6 +42,19 @@
      <StackPanel Margin="0,0,5,0">
       <TextBlock Style="{StaticResource Title}" Text="Recover permanently deleted files"/>
       <TextBlock Style="{StaticResource Body}" Text="For Shift+Delete or an emptied Recycle Bin. Stop writing to the source drive and save recovered files to a different drive."/>
+      <Expander x:Name="ImageRecoveryPanel" Header="Recover from an exFAT disk image" Margin="0,0,0,10">
+       <Border Style="{StaticResource Card}" Margin="0,6,0,0"><StackPanel>
+        <TextBlock Style="{StaticResource Body}" Text="Choose a detached raw image or fixed VHD and an official copy of PhotoRec. Windows asks for approval to launch PhotoRec. Recovered files may have new names."/>
+        <Label Content="File type to recover" Target="{Binding ElementName=ImageType}" Padding="0" Margin="0,0,0,4"/>
+        <ComboBox x:Name="ImageType" SelectedIndex="0">
+         <ComboBoxItem Content="PNG image"/><ComboBoxItem Content="JPEG image"/>
+        </ComboBox>
+        <WrapPanel Margin="0,10,0,0">
+         <Button Content="_Scan exFAT image" Click="ScanExFatImage"/>
+         <Button Style="{StaticResource Quiet}" Content="Get PhotoRec" Click="DownloadPhotoRec"/>
+        </WrapPanel>
+       </StackPanel></Border>
+      </Expander>
       <Border Style="{StaticResource Card}"><StackPanel>
        <TextBlock x:Name="EngineLabel" FontWeight="SemiBold" TextWrapping="Wrap"/>
        <Grid Margin="0,13,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -54,6 +67,8 @@
        </ComboBox>
        <Label Content="Filename, wildcard, or path on the source drive" Target="{Binding ElementName=DiskFilter}" Padding="0" Margin="0,12,0,5"/>
        <TextBox x:Name="DiskFilter" Text="*.pdf" TextChanged="UpdateFilter"/>
+       <CheckBox x:Name="EmptiedBin" Margin="0,8,0,0" Content="Search the emptied Recycle Bin by file type"
+                 Checked="UpdateDiskOptions" Unchecked="UpdateDiskOptions"/>
        <TextBlock x:Name="CommandHint" Style="{StaticResource Body}" Margin="0,8,0,7"/>
        <TextBox x:Name="CommandPreview" FontFamily="Consolas" FontSize="12" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Recovery command"/>
        <WrapPanel Margin="0,12,0,0">
@@ -63,26 +78,78 @@
         <Button Style="{StaticResource Quiet}" Content="Microsoft recovery setup" Click="OpenMicrosoft"/>
        </WrapPanel>
       </StackPanel></Border>
-      <TextBlock Style="{StaticResource Body}" Margin="0,11,0,0" Text="Windows File Recovery shows its own prompts and results. A file may be unavailable if its disk space was reused."/>
+      <TextBlock x:Name="DiskScanStatus" Style="{StaticResource Body}" Margin="0,9,0,0" AutomationProperties.LiveSetting="Polite"
+                 Text="Windows File Recovery shows its own prompts and results."/>
+      <Button x:Name="PhotoRecHelp" Style="{StaticResource Quiet}" Content="PhotoRec guide for exFAT"
+              Click="OpenPhotoRec" HorizontalAlignment="Left" Visibility="Collapsed"/>
+      <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+       <Label Content="Verify against the original file’s SHA-256 hash" Target="{Binding ElementName=OriginalHash}" Padding="0"/>
+       <TextBlock Style="{StaticResource Body}" Margin="0,3,0,7" Text="A recovered file can have the original name and size even when its contents were overwritten."/>
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="_Check recovered file" Click="VerifyRecoveredFile" Margin="8,0,0,0"/>
+        <TextBox x:Name="OriginalHash" FontFamily="Consolas" MaxLength="128"/>
+       </DockPanel>
+       <TextBlock x:Name="RecoveredFileResult" Style="{StaticResource Body}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel></Border>
      </StackPanel>
     </ScrollViewer>
     <Grid x:Name="BackupPanel" Visibility="Collapsed">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
      <StackPanel><TextBlock Style="{StaticResource Title}" Text="PC backups"/>
-      <TextBlock Style="{StaticResource Body}" Text="Save a copy of a folder you choose. RestoreGate checks every file when restoring. An external drive also protects against drive failure."/>
+      <TextBlock Style="{StaticResource Body}" Text="Back up a folder, check for saved copies, or restore files from a backup."/>
      </StackPanel>
-     <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12"><StackPanel>
-      <DockPanel Margin="0,0,0,7"><Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Choose _source" Margin="7,0,0,0" Click="ChooseSource"/>
-       <TextBox x:Name="BackupSource" IsReadOnly="True" Text="No source selected" AutomationProperties.Name="Backup source"/></DockPanel>
-      <DockPanel Margin="0,0,0,11"><Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Choose s_torage" Margin="7,0,0,0" Click="ChooseStorage"/>
-       <TextBox x:Name="BackupStorage" IsReadOnly="True" Text="No storage selected" AutomationProperties.Name="Backup storage"/></DockPanel>
-      <WrapPanel><Button Content="Create _backup" Click="CreateBackup"/><Button Style="{StaticResource Quiet}" Content="Refresh list" Click="RefreshBackups"/><Button Style="{StaticResource Quiet}" Content="_Restore selected" Click="RestoreBackup"/></WrapPanel>
+     <Border x:Name="BackupForm" Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12"><StackPanel>
+      <DockPanel Margin="0,0,0,7"><Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Choose current _folder" Margin="7,0,0,0" Click="ChooseSource"/>
+       <TextBox x:Name="BackupSource" IsReadOnly="True" Text="Folder you work in" AutomationProperties.Name="Current folder"/></DockPanel>
+      <DockPanel Margin="0,0,0,11"><Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Choose backup _location" Margin="7,0,0,0" Click="ChooseStorage"/>
+       <TextBox x:Name="BackupStorage" IsReadOnly="True" Text="Folder where your backups are kept" AutomationProperties.Name="Backup location"/></DockPanel>
+      <WrapPanel>
+       <Button x:Name="CreateBackupButton" Content="Create _backup" Click="CreateBackup" IsEnabled="False"/>
+       <Button x:Name="CheckCoverageButton" Style="{StaticResource Quiet}" Content="Chec_k backup" Click="CheckCoverage" IsEnabled="False"/>
+       <Button x:Name="RestoreBackupButton" Style="{StaticResource Quiet}" Content="Restore _whole backup" Click="RestoreBackup" IsEnabled="False"/>
+       <Button x:Name="RefreshBackupsButton" Style="{StaticResource Quiet}" Content="Refresh list" Click="RefreshBackups" IsEnabled="False"/>
+      </WrapPanel>
+      <TextBlock x:Name="BackupGuide" Style="{StaticResource Body}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
      </StackPanel></Border>
-     <DataGrid Grid.Row="2" x:Name="BackupItems" SelectionMode="Single" AutomationProperties.Name="Completed backups">
-      <DataGrid.Columns><DataGridTextColumn Header="Backed-up folder" Binding="{Binding Name}" MinWidth="190" Width="*"/>
-       <DataGridTextColumn Header="Created (UTC)" Binding="{Binding CreatedAt, StringFormat={}{0:g}}" Width="161"/><DataGridTextColumn Header="Files" Binding="{Binding ItemCount}" Width="77"/>
+     <DataGrid Grid.Row="2" x:Name="BackupItems" SelectionMode="Single" AutomationProperties.Name="Completed backups" SelectionChanged="BackupSelectionChanged">
+      <DataGrid.Columns><DataGridTextColumn Header="Backed-up folder" Binding="{Binding Name}" MinWidth="125" Width="*"/>
+       <DataGridTextColumn Header="Created (UTC)" Binding="{Binding CreatedAt.UtcDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="165"/>
+       <DataGridTextColumn Header="Saved backup folder" Binding="{Binding VersionFolderName}" MinWidth="190" Width="1.5*">
+        <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock">
+         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+         <Setter Property="ToolTip" Value="{Binding Folder}"/>
+        </Style></DataGridTextColumn.ElementStyle>
+       </DataGridTextColumn>
+       <DataGridTextColumn Header="Files" Binding="{Binding ItemCount}" Width="56"/>
       </DataGrid.Columns>
      </DataGrid>
+     <Grid Grid.Row="2" x:Name="CoverageView" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <StackPanel Margin="0,0,0,8">
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Back to backu_ps" Click="ShowBackups" Margin="8,0,0,0"/>
+        <TextBlock x:Name="CoverageSummary" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"/>
+       </DockPanel>
+       <TextBlock x:Name="CoverageSourceIdentity" Style="{StaticResource Body}" Margin="0,2,0,0"
+                  FontSize="13" LineHeight="17" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+       <TextBlock x:Name="CoverageSnapshotIdentity" Style="{StaticResource Body}" Margin="0"
+                  FontSize="13" LineHeight="17" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+       <TextBlock x:Name="CoverageStorageNote" Style="{StaticResource Body}" Margin="0,5,0,0"/>
+       <TextBlock x:Name="CoverageSelectionGuide" Style="{StaticResource Body}" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite"/>
+       <Button x:Name="TestRestoreButton" Style="{StaticResource Quiet}" HorizontalAlignment="Left"
+               Content="_Test restore" Click="TestRestoreSelection" IsEnabled="False"/>
+       <TextBlock x:Name="CoverageRestoreResult" Style="{StaticResource Body}" Margin="0,5,0,0"
+                  Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+      <DataGrid Grid.Row="1" x:Name="CoverageItems" SelectionMode="Extended" SelectionChanged="CoverageSelectionChanged"
+                AutomationProperties.Name="Backup coverage results">
+       <DataGrid.Columns>
+        <DataGridTextColumn Header="Current file" Binding="{Binding RelativePath}" Width="*" MinWidth="170"/>
+        <DataGridTextColumn Header="Backup coverage" Binding="{Binding Outcome}" Width="255"/>
+       </DataGrid.Columns>
+      </DataGrid>
+     </Grid>
     </Grid>
     <StackPanel x:Name="CloudPanel" Visibility="Collapsed">
      <TextBlock Style="{StaticResource Title}" Text="Cloud recovery review"/>

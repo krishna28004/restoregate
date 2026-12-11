@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 
 namespace RestoreGate.Core;
@@ -78,24 +79,48 @@ internal static class SafePaths
 
     public static (long Bytes, string Hash) CopyFile(string source, string destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ExistingOrdinary(source);
         ExistingOrdinary(Path.GetDirectoryName(destination)!);
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[128 * 1024];
-        long length = 0;
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            var read = input.Read(buffer);
-            if (read == 0) break;
-            output.Write(buffer, 0, read);
-            hash.AppendData(buffer, 0, read);
-            length += read;
-        }
+        var fingerprint = Fingerprint(input, output, token);
         output.Flush(flushToDisk: true);
-        return (length, Convert.ToHexString(hash.GetHashAndReset()));
+        return fingerprint;
+    }
+
+    public static (long Bytes, string Hash) Fingerprint(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ExistingOrdinary(path);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+            FileOptions.SequentialScan);
+        return Fingerprint(input, null, token);
+    }
+
+    private static (long Bytes, string Hash) Fingerprint(Stream input, Stream? output, CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        const int bufferSize = 128 * 1024;
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        long length = 0;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var read = input.Read(buffer, 0, bufferSize);
+                if (read == 0) break;
+                output?.Write(buffer, 0, read);
+                hash.AppendData(buffer, 0, read);
+                length += read;
+            }
+            return (length, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
     }
 
     public static void VisitTree(string root, Action<string, bool> visit, Action onLink, CancellationToken token)
