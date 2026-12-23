@@ -24,6 +24,8 @@ Open [localhost:4175](http://127.0.0.1:4175) and select **One tested fallback su
 
 Generate the JSON on a trusted runner from a Terraform saved plan. Use a Terraform version that emits the explicit `complete` flag. Terraform JSON can contain credentials and private resource data. Keep it off public issue threads and artifact uploads. [Terraform JSON format](https://developer.hashicorp.com/terraform/internals/json-format) · [terraform show](https://developer.hashicorp.com/terraform/cli/commands/show)
 
+Use Bash or PowerShell 7.4+ for the redirection below. Older Windows PowerShell can write UTF-16 instead of the UTF-8 JSON that RestoreGate expects. Preserve the exported bytes when using `--expect-plan-digest`; do not reformat or re-encode the plan before checking it. [PowerShell redirection](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_redirection)
+
 ```sh
 terraform show -json change.tfplan > review.plan.json
 node src/cli.mjs check --plan review.plan.json --report-file result.report.json
@@ -32,9 +34,7 @@ node src/cli.mjs check --plan review.plan.json --report-file result.report.json
 To pass a destructive review, provide signed evidence and its trusted Ed25519 public key. Add `--require-aws-observation` when you require the evidence to include a cloud observation from the last hour.
 
 ```sh
-node src/cli.mjs check --plan review.plan.json \
-  --evidence recovery.signed.json --trust-key verifier.pem \
-  --require-aws-observation --report-file verified.report.json
+node src/cli.mjs check --plan review.plan.json --evidence recovery.signed.json --trust-key verifier.pem --require-aws-observation --report-file verified.report.json
 ```
 
 | Exit | Meaning |
